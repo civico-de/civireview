@@ -376,6 +376,27 @@ async function executeReviewPipeline(
   const { verificationMatrix: initialMatrix, notVerified } = buildVerificationMatrix(bundle);
   let verificationMatrix = initialMatrix;
 
+  const browserImages = config.browser.sendScreenshotsToLlm
+    ? collectBrowserScreenshots(bundle)
+    : [];
+  const effectiveUrlA = options.liveUrls?.A ?? bundle.abReport.browserDiff?.urls?.A;
+  const effectiveUrlB = options.liveUrls?.B ?? bundle.abReport.browserDiff?.urls?.B;
+  const interactiveBrowser =
+    isCheckEnabled(config, 'interactive-browser') && Boolean(effectiveUrlA || effectiveUrlB);
+  const extraMcpServers = interactiveBrowser ? [resolvePlaywrightMcpServer(config)] : undefined;
+  const liveUrlsNote = interactiveBrowser
+    ? `\nLive Standalone A/B URLs available for Playwright inspection: A=${effectiveUrlA ?? 'N/A'}, B=${effectiveUrlB ?? 'N/A'}`
+    : '';
+  const liveFor = createStageLiveTools({
+    enabled: isCheckEnabled(config, 'live-prove'),
+    stageTimeoutMs: config.review.stageTimeoutMs,
+    registry,
+    urls: { A: effectiveUrlA, B: effectiveUrlB },
+    composeFiles: options.composeFiles,
+    ck: options.browser?.ck,
+    cmsSites: options.browser?.cmsSites,
+  });
+
   // Stage 0: Triage
   const triageEffort = resolveStageEffort({
     stage: 'triage',
@@ -387,6 +408,7 @@ async function executeReviewPipeline(
   const maxOutputTokens = config.review.maxOutputTokens;
   logger?.info?.(`Stage 0 (Triage) using ${config.models.triage} [effort=${triageEffort}]`);
   const triagePrompt = buildTriagePrompt(bundle);
+  const triageLive = liveFor(config.models.triage);
   const triageResult = await runStage(
     {
       stage: 'triage',
@@ -399,6 +421,8 @@ async function executeReviewPipeline(
       schemaName: 'TriageOutput',
       mcpScope,
       effort: triageEffort,
+      // The tool list of the specialists, so that they reuse the prefix triage caches.
+      ...(triageLive.stacks ? { liveStacks: triageLive.stacks } : {}),
       maxSteps: triageMaxSteps,
       maxOutputTokens,
       timeoutMs: config.review.stageTimeoutMs,
@@ -497,27 +521,6 @@ async function executeReviewPipeline(
       generatedAt: new Date().toISOString(),
     });
   }
-
-  const browserImages = config.browser.sendScreenshotsToLlm
-    ? collectBrowserScreenshots(bundle)
-    : [];
-  const effectiveUrlA = options.liveUrls?.A ?? bundle.abReport.browserDiff?.urls?.A;
-  const effectiveUrlB = options.liveUrls?.B ?? bundle.abReport.browserDiff?.urls?.B;
-  const interactiveBrowser =
-    isCheckEnabled(config, 'interactive-browser') && Boolean(effectiveUrlA || effectiveUrlB);
-  const extraMcpServers = interactiveBrowser ? [resolvePlaywrightMcpServer(config)] : undefined;
-  const liveUrlsNote = interactiveBrowser
-    ? `\nLive Standalone A/B URLs available for Playwright inspection: A=${effectiveUrlA ?? 'N/A'}, B=${effectiveUrlB ?? 'N/A'}`
-    : '';
-  const liveFor = createStageLiveTools({
-    enabled: isCheckEnabled(config, 'live-prove'),
-    stageTimeoutMs: config.review.stageTimeoutMs,
-    registry,
-    urls: { A: effectiveUrlA, B: effectiveUrlB },
-    composeFiles: options.composeFiles,
-    ck: options.browser?.ck,
-    cmsSites: options.browser?.cmsSites,
-  });
 
   // Stage 1: Sequential Specialist Lenses
   // Run sequentially so specialist #1 writes the sharedPrefix+tools KV cache once

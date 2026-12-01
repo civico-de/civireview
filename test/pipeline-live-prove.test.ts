@@ -65,7 +65,7 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
 }
 
 describe('live instances in the review stages', () => {
-  test('specialists and verifier get the live tool when both stacks are kept', async () => {
+  test('every stage gets the live tool when both stacks are kept, triage without its instructions', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'civireview-live-'));
     const A = join(dir, 'a.yml');
     const B = join(dir, 'b.yml');
@@ -77,7 +77,8 @@ describe('live instances in the review stages', () => {
     const verifier = seen.find((s) => s.stage === 'verifier');
     expect(specialist).toMatchObject({ liveTool: true, note: true });
     expect(verifier).toMatchObject({ liveTool: true, note: true, settleRule: true });
-    expect(seen.find((s) => s.stage === 'triage')?.liveTool).toBe(false);
+    // Triage carries the tool only to share the specialists' tool list.
+    expect(seen.find((s) => s.stage === 'triage')).toMatchObject({ liveTool: true, note: false });
   });
 
   test('without kept stacks no stage gets the tool or its instructions', async () => {

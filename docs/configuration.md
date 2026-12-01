@@ -98,6 +98,9 @@ only what it lists; `exclude` always wins.
 With `live-prove`, the specialists, the follow-up rounds and the verifier can run any
 command inside the app containers of A and B (as `www-data`, without a shell), such as
 `cv api4` calls including writes, scheduled jobs or `cv ev`, and fetch routes over HTTP.
+Triage is given the same tool without instructions for it: a prompt cache is keyed on
+the tool list first, so the first specialist can reuse what triage cached only when both
+have the same tools.
 They use it to reproduce a scenario on both sides; a defect observed this way is
 `PROVEN`, and the verifier tries it on open *Not verified* points before keeping them.
 The stages share the two instances. The split `evidence` job switches `live-prove`

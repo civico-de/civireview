@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Triage has the tool list of the specialists**: with `live-prove` triage is given the live tool too, without instructions for it, so that the first specialist reads the prompt prefix triage cached instead of writing it again.
 - **Without candidates the verifier of `sonnet-opus` and `subscription` runs on Sonnet**: when the specialists report nothing, the verifier has no finding to judge and uses the specialists' model. Candidates, also those of a follow-up round, are judged by Opus as before. `models.verifierNoCandidates` sets the model; naming `models.verifier` or `--verifier` alone uses that model in both cases.
 - **The verifier runs at medium effort unless the PR calls for more**: at the default depth `deep` and effort `auto` the verifier ran at `high` for every review. It now runs at `medium` and at `high` when the PR is high-risk or security-sensitive, a check failed, a candidate is rated high or critical, or there are four or more candidates. `review.stageEffort.verifier: high` restores the old behaviour.
 - **No browser A/B when both sides serve the same site**: a PR that changes no file the site serves (tests only, for example) gives both sides the same image and mounts. The browser row then reads *Skipped* with that reason; it used to start `ck ab`, which refuses identical sides, and show its error as *Not verified*.
