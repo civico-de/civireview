@@ -273,13 +273,22 @@ export interface PollNotificationsOptions {
   prCommentsCache?: Map<string, PrCommentsCacheEntry>;
 }
 
+/** What one notifications poll returned, before any filter: shows why a mention was not seen. */
+export interface NotificationPollSummary {
+  notModified: boolean;
+  /** Notifications per `reason`, pull requests of the watched repos only. */
+  byReason: Record<string, number>;
+}
+
 /**
  * Polls `GET /notifications` with `If-Modified-Since` (honoring HTTP 304 zero-cost responses)
  * for `mention` notifications on Pull Requests.
  */
-export async function pollNotificationMentions(
-  options: PollNotificationsOptions,
-): Promise<{ mentions: WatcherMention[]; lastModified?: string }> {
+export async function pollNotificationMentions(options: PollNotificationsOptions): Promise<{
+  mentions: WatcherMention[];
+  lastModified?: string;
+  summary: NotificationPollSummary;
+}> {
   const {
     octokit,
     repos,
@@ -325,21 +334,30 @@ export async function pollNotificationMentions(
   } catch (err) {
     const status = (err as { status?: number })?.status;
     if (status === 304) {
-      return { mentions: [], lastModified };
+      return { mentions: [], lastModified, summary: { notModified: true, byReason: {} } };
     }
     throw err;
   }
 
   if (response.status === 304) {
-    return { mentions: [], lastModified };
+    return { mentions: [], lastModified, summary: { notModified: true, byReason: {} } };
   }
 
   const nextLastModified =
     response.headers?.['last-modified'] ?? response.headers?.['Last-Modified'] ?? lastModified;
 
   const mentions: WatcherMention[] = [];
+  const byReason: Record<string, number> = {};
 
   for (const notif of response.data) {
+    const watched = notif.repository?.full_name?.toLowerCase();
+    if (
+      notif.subject?.type === 'PullRequest' &&
+      watched &&
+      (!repoFilter || repoFilter.has(watched))
+    ) {
+      byReason[notif.reason] = (byReason[notif.reason] ?? 0) + 1;
+    }
     // Accept both direct `mention` and `comment` (GitHub may keep or switch a
     // subscribed PR thread's reason to `comment` when a follow-up @civireview
     // arrives alongside other comments). Actual triggering still requires an
@@ -380,5 +398,6 @@ export async function pollNotificationMentions(
   return {
     mentions,
     lastModified: nextLastModified,
+    summary: { notModified: false, byReason },
   };
 }

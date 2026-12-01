@@ -41,6 +41,7 @@ import {
 import {
   pollNotificationMentions,
   pollSearchMentions,
+  type NotificationPollSummary,
   type PollNotificationsOptions,
   type PollSearchOptions,
   type PrCommentsCacheEntry,
@@ -116,6 +117,8 @@ export interface WatcherPassResult {
   skippedDuplicate: WatcherMention[];
   waitingForCi: WatcherMention[];
   failed: WatcherMention[];
+  /** Set in `notifications` mode. */
+  notifications?: NotificationPollSummary;
 }
 
 /** A mention whose processing keeps failing is marked seen after this many attempts. */
@@ -332,6 +335,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   const prHeadShaCache = new Map<string, string | undefined>();
 
   let pendingLastModified: string | undefined;
+  let notifications: NotificationPollSummary | undefined;
   let mentions: WatcherMention[] = [];
   if (options.mode === 'search') {
     mentions = await pollSearchMentions({
@@ -367,6 +371,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     });
     mentions = res.mentions;
     pendingLastModified = res.lastModified;
+    notifications = res.summary;
   }
 
   const collectEvidenceFn = options.deps?.collectEvidence ?? collectEvidence;
@@ -820,7 +825,15 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     }
     saveSeenState(statePath, state, nowFn());
   }
-  return { processed, pending, throttled, skippedDuplicate, waitingForCi, failed };
+  return {
+    processed,
+    pending,
+    throttled,
+    skippedDuplicate,
+    waitingForCi,
+    failed,
+    ...(notifications ? { notifications } : {}),
+  };
 }
 
 /**

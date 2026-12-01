@@ -969,6 +969,7 @@ async function main(): Promise<void> {
             throttledCount: passResult.throttled.length,
             skippedDuplicateCount: passResult.skippedDuplicate.length,
             waitingForCiCount: passResult.waitingForCi.length,
+            ...(passResult.notifications ? { notifications: passResult.notifications } : {}),
             pending: passResult.pending.map((m) => ({
               repo: m.repoFullName,
               prNumber: m.prNumber,

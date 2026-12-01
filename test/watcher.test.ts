@@ -261,6 +261,7 @@ describe('github watcher polling & execution', () => {
       lastModified: 'Sun, 22 Nov 2026 12:00:00 GMT',
     });
     expect(direct304.mentions).toHaveLength(0);
+    expect(direct304.summary).toEqual({ notModified: true, byReason: {} });
     expect(
       await pollSearchMentions({
         octokit,
@@ -660,6 +661,7 @@ describe('github watcher polling & execution', () => {
 
     expect(res.processed.map((m) => m.commentId)).toEqual([951]);
     expect(res.throttled.map((m) => m.commentId)).toEqual([952]);
+    expect(res.notifications).toEqual({ notModified: false, byReason: { comment: 1 } });
     // Must NOT advance lastModified while mention 952 is still throttled
     expect(loadSeenState(statePath).lastModified).toBeUndefined();
 
