@@ -276,8 +276,8 @@ export interface PollNotificationsOptions {
 /** What one notifications poll returned, before any filter: shows why a mention was not seen. */
 export interface NotificationPollSummary {
   notModified: boolean;
-  /** Notifications per `reason`, pull requests of the watched repos only. */
-  byReason: Record<string, number>;
+  /** Pull request numbers of the watched repos per notification `reason`. */
+  byReason: Record<string, number[]>;
 }
 
 /**
@@ -347,16 +347,13 @@ export async function pollNotificationMentions(options: PollNotificationsOptions
     response.headers?.['last-modified'] ?? response.headers?.['Last-Modified'] ?? lastModified;
 
   const mentions: WatcherMention[] = [];
-  const byReason: Record<string, number> = {};
+  const byReason: Record<string, number[]> = {};
 
   for (const notif of response.data) {
     const watched = notif.repository?.full_name?.toLowerCase();
-    if (
-      notif.subject?.type === 'PullRequest' &&
-      watched &&
-      (!repoFilter || repoFilter.has(watched))
-    ) {
-      byReason[notif.reason] = (byReason[notif.reason] ?? 0) + 1;
+    const pr = notif.subject?.url?.match(/\/pulls\/(\d+)$/)?.[1];
+    if (pr && watched && (!repoFilter || repoFilter.has(watched))) {
+      (byReason[notif.reason] ??= []).push(Number(pr));
     }
     // Accept both direct `mention` and `comment` (GitHub may keep or switch a
     // subscribed PR thread's reason to `comment` when a follow-up @civireview

@@ -661,7 +661,7 @@ describe('github watcher polling & execution', () => {
 
     expect(res.processed.map((m) => m.commentId)).toEqual([951]);
     expect(res.throttled.map((m) => m.commentId)).toEqual([952]);
-    expect(res.notifications).toEqual({ notModified: false, byReason: { comment: 1 } });
+    expect(res.notifications).toEqual({ notModified: false, byReason: { comment: [38196] } });
     // Must NOT advance lastModified while mention 952 is still throttled
     expect(loadSeenState(statePath).lastModified).toBeUndefined();
 

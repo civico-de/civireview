@@ -168,7 +168,7 @@ bun run bin/civireview.ts watch \
 | `--trigger` | the mention to react to (default `@civireview`) |
 | `--bot-login` | the login the reviews are posted as; only its comments count as review markers |
 | `--interval` | seconds between two polls (default 60) |
-| `--check-only` | print pending mentions as JSON without reviewing; in `notifications` mode with `notifications`, the count of pull-request notifications per reason and whether the poll came back unchanged (304) |
+| `--check-only` | print pending mentions as JSON without reviewing; in `notifications` mode with `notifications`, the pull requests notified per reason and whether the poll came back unchanged (304) |
 | `--once` | one poll pass instead of a loop |
 
 The watcher keeps processed comment ids and the budget records in a state file
