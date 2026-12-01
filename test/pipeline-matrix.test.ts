@@ -739,7 +739,7 @@ describe('pipeline matrix, scoring, effort & verdict reconciliation', () => {
       mcpCitations: [],
     };
 
-    // Default `deep` profile: triage=high, all specialists=high, verifier=high
+    // Default `deep` profile: triage=high, all specialists=high, verifier=medium unless the PR calls for more
     expect(resolveStageEffort({ stage: 'triage', config: baseCfg, bundle: smallBundle })).toBe(
       'high',
     );
@@ -774,6 +774,39 @@ describe('pipeline matrix, scoring, effort & verdict reconciliation', () => {
         triage: smallTriage,
         candidates: [medCandidate],
         verificationMatrix: cleanMatrix,
+      }),
+    ).toBe('medium');
+    const deepVerifier = { stage: 'verifier' as const, config: baseCfg, bundle: smallBundle };
+    expect(
+      resolveStageEffort({ ...deepVerifier, triage: smallTriage, verificationMatrix: cleanMatrix }),
+    ).toBe('medium');
+    expect(
+      resolveStageEffort({
+        ...deepVerifier,
+        triage: smallTriage,
+        candidates: [{ ...medCandidate, severity: 'high' }],
+      }),
+    ).toBe('high');
+    expect(
+      resolveStageEffort({
+        ...deepVerifier,
+        triage: smallTriage,
+        candidates: [medCandidate, medCandidate, medCandidate, medCandidate],
+      }),
+    ).toBe('high');
+    expect(
+      resolveStageEffort({
+        ...deepVerifier,
+        triage: { ...smallTriage, riskLevel: 'high' },
+        candidates: [medCandidate],
+      }),
+    ).toBe('high');
+    expect(
+      resolveStageEffort({
+        ...deepVerifier,
+        triage: smallTriage,
+        candidates: [medCandidate],
+        verificationMatrix: [{ check: 'CI / Jenkins', status: 'FAIL' as const, detail: 'red' }],
       }),
     ).toBe('high');
 

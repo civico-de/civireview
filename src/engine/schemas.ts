@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ModelSpecSchema } from '../config/schema.ts';
+import { EffortLevelSchema, ModelSpecSchema } from '../config/schema.ts';
 
 export const SeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -161,6 +161,7 @@ export type VerificationMatrixEntry = z.infer<typeof VerificationMatrixEntrySche
 export const StageTokenUsageSchema = z.object({
   stage: z.string().min(1),
   model: ModelSpecSchema,
+  effort: EffortLevelSchema.optional(),
   inputTokens: z.number().nonnegative(),
   outputTokens: z.number().nonnegative(),
   cachedInputTokens: z.number().nonnegative().optional(),

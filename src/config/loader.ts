@@ -45,6 +45,7 @@ export function resolveModels(
     triage: base.triage,
     specialists: { ...base.specialists },
     verifier: base.verifier,
+    ...(base.verifierNoCandidates ? { verifierNoCandidates: base.verifierNoCandidates } : {}),
     threadReply: base.threadReply,
   };
 
@@ -53,8 +54,13 @@ export function resolveModels(
     if (layer.triage !== undefined) {
       resolved.triage = layer.triage;
     }
+    // A verifier named on its own also runs without candidates.
     if (layer.verifier !== undefined) {
       resolved.verifier = layer.verifier;
+      delete resolved.verifierNoCandidates;
+    }
+    if (layer.verifierNoCandidates !== undefined) {
+      resolved.verifierNoCandidates = layer.verifierNoCandidates;
     }
     if (layer.threadReply !== undefined) {
       resolved.threadReply = layer.threadReply;

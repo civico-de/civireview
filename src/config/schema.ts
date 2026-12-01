@@ -45,6 +45,8 @@ export interface PresetModels {
     ui: ModelSpec;
   };
   verifier: ModelSpec;
+  /** Runs the verifier when the specialists report no candidate; `verifier` when unset. */
+  verifierNoCandidates?: ModelSpec;
   threadReply: ModelSpec;
 }
 
@@ -69,6 +71,7 @@ export const PRESETS: Record<PresetName, PresetModels> = {
       ui: 'anthropic:claude-sonnet-5-5',
     },
     verifier: 'anthropic:claude-opus-5-5',
+    verifierNoCandidates: 'anthropic:claude-sonnet-5-5',
     threadReply: 'anthropic:claude-sonnet-5-5',
   },
   'cross-model': {
@@ -92,6 +95,7 @@ export const PRESETS: Record<PresetName, PresetModels> = {
       ui: 'claude-cli:claude-sonnet-5-5',
     },
     verifier: 'claude-cli:claude-opus-5-5',
+    verifierNoCandidates: 'claude-cli:claude-sonnet-5-5',
     threadReply: 'claude-cli:claude-sonnet-5-5',
   },
   'local-gpu': {
@@ -121,6 +125,7 @@ export const ModelOverridesSchema = z
     triage: ModelSpecSchema.optional(),
     specialists: SpecialistModelOverridesSchema.optional(),
     verifier: ModelSpecSchema.optional(),
+    verifierNoCandidates: ModelSpecSchema.optional(),
     threadReply: ModelSpecSchema.optional(),
   })
   .strict();

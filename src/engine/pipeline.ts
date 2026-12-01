@@ -136,6 +136,7 @@ function accumulateUsage(
   stage: string,
   model: ModelSpec,
   usage: StageUsage | undefined,
+  effort: EffortLevel,
 ): { recorded: boolean; stageCost?: number } {
   if (!usage) return { recorded: false };
   totals.inputTokens += usage.inputTokens;
@@ -158,6 +159,7 @@ function accumulateUsage(
   totals.byStage.push({
     stage,
     model,
+    effort,
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
     ...(usage.cachedInputTokens !== undefined
@@ -404,7 +406,13 @@ async function executeReviewPipeline(
     registry,
   );
   modelsUsed.triage = triageResult.model;
-  const triageAcc = accumulateUsage(tokenTotals, 'triage', triageResult.model, triageResult.usage);
+  const triageAcc = accumulateUsage(
+    tokenTotals,
+    'triage',
+    triageResult.model,
+    triageResult.usage,
+    triageEffort,
+  );
   if (triageAcc.recorded) {
     hasUsage = true;
   }
@@ -563,7 +571,7 @@ async function executeReviewPipeline(
       registry,
     );
     modelsUsed[stageName] = res.model;
-    const specAcc = accumulateUsage(tokenTotals, stageName, res.model, res.usage);
+    const specAcc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
     if (specAcc.recorded) {
       hasUsage = true;
     }
@@ -586,8 +594,8 @@ async function executeReviewPipeline(
   let standards = mergeStandards(standardsLists);
   let walkthrough = triage.summaryBullets;
   // Stage 2: Sceptical Adversarial Verifier (+ bounded follow-up investigation loop)
-  // In `deep` mode, always run Verifier even when Stage 1 returned 0 candidates so Opus
-  // audits the PR, reconciles early Stage 0 walkthrough guesses, and can emit followUpLeads.
+  // In `deep` mode the verifier also runs on 0 candidates: it audits the PR, reconciles
+  // the Stage 0 walkthrough and can emit followUpLeads.
   const maxFollowUpRounds = config.review.maxFollowUpRounds;
   let rawVerified: VerifiedFinding[] = [];
   let blastRadius = mergeBlastRadius(blastRadiusLists);
@@ -595,6 +603,10 @@ async function executeReviewPipeline(
   const shouldRunVerifier = candidates.length > 0 || (config.review.depth ?? 'deep') === 'deep';
   const verifierLive = liveFor(config.models.verifier);
   if (shouldRunVerifier) {
+    const firstModel =
+      candidates.length === 0
+        ? (config.models.verifierNoCandidates ?? config.models.verifier)
+        : config.models.verifier;
     const verifierEffort = resolveStageEffort({
       stage: 'verifier',
       config,
@@ -604,11 +616,11 @@ async function executeReviewPipeline(
       verificationMatrix,
     });
     logger?.info?.(
-      `Stage 2 (Verifier) auditing ${candidates.length} candidate(s) using ${config.models.verifier} [effort=${verifierEffort}]`,
+      `Stage 2 (Verifier) auditing ${candidates.length} candidate(s) using ${firstModel} [effort=${verifierEffort}]`,
     );
     const verifierPrompt = buildVerifierPrompt(bundle, candidates, standards, {
       allowFollowUpLeads: maxFollowUpRounds > 0,
-      liveTools: Boolean(verifierLive.stacks),
+      liveTools: Boolean(liveFor(firstModel).stacks),
       triageBullets: walkthrough,
       blastRadius,
       confidenceThreshold: config.review.confidenceThreshold,
@@ -619,22 +631,24 @@ async function executeReviewPipeline(
       schemaName: string,
       prompt: StagePromptPair,
       effort: EffortLevel,
+      model: ModelSpec = config.models.verifier,
     ) => {
+      const live = liveFor(model);
       assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stage);
       const res = await runStage(
         {
           stage,
-          model: config.models.verifier,
+          model,
           cwd,
           systemPrompt: prompt.systemPrompt,
           sharedPrefix,
-          userPrompt: `${prompt.userPrompt}${liveUrlsNote}${verifierLive.note}`,
+          userPrompt: `${prompt.userPrompt}${liveUrlsNote}${live.note}`,
           schema: VerifierOutputSchema,
           schemaName,
           mcpScope,
           effort,
           ...(browserImages.length > 0 ? { images: browserImages } : {}),
-          ...(verifierLive.stacks ? { liveStacks: verifierLive.stacks } : {}),
+          ...(live.stacks ? { liveStacks: live.stacks } : {}),
           ...(extraMcpServers ? { extraMcpServers } : {}),
           maxSteps: config.review.maxSteps,
           maxOutputTokens,
@@ -643,7 +657,7 @@ async function executeReviewPipeline(
         registry,
       );
       modelsUsed[stage] = res.model;
-      const acc = accumulateUsage(tokenTotals, stage, res.model, res.usage);
+      const acc = accumulateUsage(tokenTotals, stage, res.model, res.usage, effort);
       if (acc.recorded) hasUsage = true;
       logger?.info?.(
         formatStageTelemetry({
@@ -685,6 +699,7 @@ async function executeReviewPipeline(
       'VerifierOutput',
       verifierPrompt,
       verifierEffort,
+      firstModel,
     );
     standards = adoptReconciledStandards(standards, verifierOutput.reconciledStandards);
     rawVerified = await verdictsFor(
@@ -762,7 +777,7 @@ async function executeReviewPipeline(
           registry,
         );
         modelsUsed[stageName] = res.model;
-        const acc = accumulateUsage(tokenTotals, stageName, res.model, res.usage);
+        const acc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
         if (acc.recorded) hasUsage = true;
         logger?.info?.(
           formatStageTelemetry({
@@ -972,7 +987,8 @@ export async function runThreadReply(options: RunThreadReplyOptions): Promise<Th
     },
     registry,
   );
-  if (options.usage) accumulateUsage(options.usage, 'thread-reply', res.model, res.usage);
+  if (options.usage)
+    accumulateUsage(options.usage, 'thread-reply', res.model, res.usage, replyEffort);
 
   return res.output;
 }

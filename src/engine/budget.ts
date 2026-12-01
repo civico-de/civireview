@@ -32,10 +32,9 @@ const UNMETERED_PROVIDERS = new Set(['codex-cli', 'opencode-cli']);
 /** Rejects `review.maxBudgetUsd` together with a model whose cost the cap could not see. */
 export function assertBudgetEnforceable(config: ResolvedCiviReviewConfig): void {
   if (config.review.maxBudgetUsd === undefined) return;
-  const { triage, verifier, specialists } = config.models;
-  const unmetered = [triage, verifier, ...Object.values(specialists)].filter((spec) =>
-    UNMETERED_PROVIDERS.has(spec.split(':')[0] ?? ''),
-  );
+  const { triage, verifier, verifierNoCandidates, specialists } = config.models;
+  const all = [triage, verifier, verifierNoCandidates ?? verifier, ...Object.values(specialists)];
+  const unmetered = all.filter((spec) => UNMETERED_PROVIDERS.has(spec.split(':')[0] ?? ''));
   if (unmetered.length > 0) {
     throw new Error(
       `review.maxBudgetUsd cannot be enforced for ${[...new Set(unmetered)].join(', ')}: the runner reports no token usage. Remove the cap or use a metered provider.`,

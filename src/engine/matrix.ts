@@ -861,8 +861,8 @@ export function buildShortSummary(params: {
  *    - `triage`: `low` (pure routing/classification/summary)
  *    - `threadReply`: `medium` (concise inline Q&A)
  *    - `specialist`: `medium` in `auto` mode to avoid 4x parallel token burn
- *    - `verifier`: `high` when verifying high/critical candidates, >=4 candidates, security-sensitive PRs,
- *      or failing empirical checks; otherwise `medium`
+ *    - `verifier`: `medium`; outside `fast`, `high` when verifying high/critical candidates,
+ *      >=4 candidates, a high-risk or security-sensitive PR, or a failing empirical check
  */
 export function resolveStageEffort(params: {
   stage: 'triage' | 'specialist' | 'verifier' | 'threadReply';
@@ -913,9 +913,6 @@ export function resolveStageEffort(params: {
   }
 
   // Stage 2: Verifier
-  if (depth === 'deep') {
-    return 'high';
-  }
   if (depth === 'fast') {
     return 'medium';
   }

@@ -24,9 +24,9 @@ ignore its own markers, so every mention starts a full review.
 | Preset | Triage | Specialists | Verifier | Needs |
 | --- | --- | --- | --- | --- |
 | `sonnet` (default) | Sonnet | Sonnet | Sonnet | `ANTHROPIC_API_KEY` |
-| `sonnet-opus` | Sonnet | Sonnet | Opus | `ANTHROPIC_API_KEY` |
+| `sonnet-opus` | Sonnet | Sonnet | Opus; Sonnet without candidates | `ANTHROPIC_API_KEY` |
 | `cross-model` | Haiku | Sonnet | an OpenAI model | both keys |
-| `subscription` | Sonnet | Sonnet | Opus | a logged-in `claude` CLI |
+| `subscription` | Sonnet | Sonnet | Opus; Sonnet without candidates | a logged-in `claude` CLI |
 | `local-gpu` | `openai-compat:local` | `opencode-cli:local` | `opencode-cli:local` | `OPENAI_COMPAT_BASE_URL`, `opencode` |
 
 The exact model ids are pinned in `PRESETS` in
@@ -36,6 +36,10 @@ stages; `--model` overrides all specialists, `--verifier` and `--triage` one sta
 
 Using a different model for the verifier than for the specialists is the point of the
 two-model presets: a finding has to convince a model that did not produce it.
+`models.verifierNoCandidates` names the model for a verifier run without candidates,
+where there is no finding to judge; candidates of a follow-up round go to
+`models.verifier` again. Setting `models.verifier` or `--verifier` alone uses that
+model in both cases.
 
 ## Depth and effort
 
@@ -62,8 +66,11 @@ capped. A runner that reports no token usage (`codex-cli`, `opencode-cli`) canno
 capped at all: a config that sets the cap and uses such a model is rejected.
 
 `review.effort` (`--effort`) is the reasoning effort passed to the models. `auto`
-derives it per stage from the depth and, at `balanced`, from the risk of the PR.
-`review.stageEffort` fixes it for one stage.
+derives it per stage from the depth. Outside `fast`, the verifier runs at `medium` and
+at `high` when the PR is high-risk or security-sensitive, a check failed, a candidate
+is rated high or critical, or there are four or more candidates. `review.stageEffort`
+fixes it for one stage. The effort each stage ran at is in `review.json` under
+`tokenUsage.byStage[].effort`.
 
 ## Checks and lenses
 

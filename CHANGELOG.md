@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Without candidates the verifier of `sonnet-opus` and `subscription` runs on Sonnet**: when the specialists report nothing, the verifier has no finding to judge and uses the specialists' model. Candidates, also those of a follow-up round, are judged by Opus as before. `models.verifierNoCandidates` sets the model; naming `models.verifier` or `--verifier` alone uses that model in both cases.
+- **The verifier runs at medium effort unless the PR calls for more**: at the default depth `deep` and effort `auto` the verifier ran at `high` for every review. It now runs at `medium` and at `high` when the PR is high-risk or security-sensitive, a check failed, a candidate is rated high or critical, or there are four or more candidates. `review.stageEffort.verifier: high` restores the old behaviour.
 - **No browser A/B when both sides serve the same site**: a PR that changes no file the site serves (tests only, for example) gives both sides the same image and mounts. The browser row then reads *Skipped* with that reason; it used to start `ck ab`, which refuses identical sides, and show its error as *Not verified*.
 - **Proof of fix runs up to ten changed test files, the most changed first** (was the first five in diff order), and its time limit grows with the number of files.
 - **A broken A/B harness withholds the review**: when the proof of fix or the base-test regression gets no test result from either side, the review stops before any model runs and nothing is posted; the mention fails, is retried up to three times, and the watch run turns red. After the last attempt the bot comments once on the PR that no review follows. Such runs used to post a review marked *Not verified* with the A/B checks as "no usable result".
 
 ### Added
 
+- **Effort per stage in a saved review**: `tokenUsage.byStage[].effort` in `review.json` names the reasoning effort each stage ran at.
 - **Token use per request in a saved review**: each stage in `review.json` lists the cache reads, cache writes and output tokens of every request (`stepUsage`), the size of its prompt parts (`promptChars`) and the full size of each tool result (`toolUses[].outputChars`). The `[stage]` log line shows the first request's cache use as `first_step=read …/write …`.
 
 ## [0.8.0] - 2026-11-27
