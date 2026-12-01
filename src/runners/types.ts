@@ -42,6 +42,17 @@ export interface StageUsage {
   toolCalls?: number;
   /** Each tool call in order, with input and result as shortened JSON. */
   toolUses?: ToolUse[];
+  /** Tokens of each request in order; a cache read on the first shows an earlier stage's prefix reused. */
+  stepUsage?: StepUsage[];
+  /** Characters of the three parts of the prompt. */
+  promptChars?: { sharedPrefix: number; system: number; user: number };
+}
+
+export interface StepUsage {
+  cacheRead: number;
+  cacheWrite: number;
+  uncached: number;
+  output: number;
 }
 
 export interface ToolUse {
@@ -49,6 +60,8 @@ export interface ToolUse {
   input: string;
   /** Missing when the call failed before returning. */
   output?: string;
+  /** Characters of the whole result, which stays in the context of every later request. */
+  outputChars?: number;
 }
 
 export interface StageImageInput {

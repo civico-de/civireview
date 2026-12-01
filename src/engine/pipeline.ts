@@ -171,6 +171,8 @@ function accumulateUsage(
     ...(usage.steps !== undefined ? { steps: usage.steps } : {}),
     ...(usage.toolCalls !== undefined ? { toolCalls: usage.toolCalls } : {}),
     ...(usage.toolUses?.length ? { toolUses: usage.toolUses } : {}),
+    ...(usage.stepUsage?.length ? { stepUsage: usage.stepUsage } : {}),
+    ...(usage.promptChars ? { promptChars: usage.promptChars } : {}),
   });
   return { recorded: true, stageCost };
 }

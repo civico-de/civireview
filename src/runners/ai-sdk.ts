@@ -315,15 +315,24 @@ export class AiSdkRunner implements StageRunner {
       const toolUses = (result.steps ?? []).flatMap((s) =>
         (s.toolCalls ?? []).map((c) => {
           const res = s.toolResults?.find((r) => r.toolCallId === c.toolCallId);
+          const output = res ? (JSON.stringify(res.output) ?? '') : undefined;
           return {
             tool: c.toolName,
             input: (JSON.stringify(c.input) ?? '').slice(0, 300),
             // No result means the tool threw or never ran.
-            ...(res ? { output: (JSON.stringify(res.output) ?? '').slice(0, 300) } : {}),
+            ...(output === undefined
+              ? {}
+              : { output: output.slice(0, 300), outputChars: output.length }),
           };
         }),
       );
 
+      const stepUsage = (result.steps ?? []).map((s) => ({
+        cacheRead: s.usage.inputTokenDetails?.cacheReadTokens ?? 0,
+        cacheWrite: s.usage.inputTokenDetails?.cacheWriteTokens ?? 0,
+        uncached: s.usage.inputTokenDetails?.noCacheTokens ?? 0,
+        output: s.usage.outputTokens ?? 0,
+      }));
       const baseUsage: StageUsage = {
         inputTokens: uncachedInputTokens,
         outputTokens,
@@ -337,6 +346,12 @@ export class AiSdkRunner implements StageRunner {
         steps: stepsCount,
         toolCalls: toolUses.length,
         toolUses,
+        stepUsage,
+        promptChars: {
+          sharedPrefix: req.sharedPrefix?.length ?? 0,
+          system: req.systemPrompt.length,
+          user: req.userPrompt.length,
+        },
       };
       const usage: StageUsage = {
         ...baseUsage,

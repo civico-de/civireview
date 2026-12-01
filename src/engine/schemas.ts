@@ -170,7 +170,31 @@ export const StageTokenUsageSchema = z.object({
   steps: z.number().int().nonnegative().optional(),
   toolCalls: z.number().int().nonnegative().optional(),
   toolUses: z
-    .array(z.object({ tool: z.string(), input: z.string(), output: z.string().optional() }))
+    .array(
+      z.object({
+        tool: z.string(),
+        input: z.string(),
+        output: z.string().optional(),
+        outputChars: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .optional(),
+  stepUsage: z
+    .array(
+      z.object({
+        cacheRead: z.number().nonnegative(),
+        cacheWrite: z.number().nonnegative(),
+        uncached: z.number().nonnegative(),
+        output: z.number().nonnegative(),
+      }),
+    )
+    .optional(),
+  promptChars: z
+    .object({
+      sharedPrefix: z.number().int().nonnegative(),
+      system: z.number().int().nonnegative(),
+      user: z.number().int().nonnegative(),
+    })
     .optional(),
 });
 export type StageTokenUsage = z.infer<typeof StageTokenUsageSchema>;

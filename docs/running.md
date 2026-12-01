@@ -134,7 +134,10 @@ verified* list are all in `evidence.json`.
 The script exits non-zero when a check fails and stops the stacks it started.
 Each stage's tool calls, with input and result shortened to 300 characters, are in
 `review.json` under `tokenUsage.byStage[].toolUses` and counted per tool in the
-`[stage]` log line.
+`[stage]` log line. Beside them, `stepUsage` lists the cache and output tokens of each
+request, `promptChars` the size of the three prompt parts and `toolUses[].outputChars` the
+full size of each tool result. `first_step=read …/write …` in the log line is the first
+request: a read there means the stage reused the cached prefix of the stage before it.
 
 ## Mention watcher
 

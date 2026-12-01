@@ -35,11 +35,15 @@ export function formatStageTelemetry(params: {
   const totalIn = usage.inputTokens + cacheWrite + cacheRead;
   const hitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
   const costStr = stageCost !== undefined ? ` cost=${formatUsd(stageCost)}` : '';
+  const first = usage.stepUsage?.[0];
+  const firstStr = first
+    ? ` first_step=read ${first.cacheRead.toLocaleString('en-US')}/write ${first.cacheWrite.toLocaleString('en-US')}`
+    : '';
   return (
     `[stage] ${stage} model=${model}${effortStr}${stepsStr} dur=${durStr}` +
     ` in=${usage.inputTokens.toLocaleString('en-US')}` +
     ` cache_write=${cacheWrite.toLocaleString('en-US')}` +
-    ` cache_read=${cacheRead.toLocaleString('en-US')} (${hitPct}% hit)` +
+    ` cache_read=${cacheRead.toLocaleString('en-US')} (${hitPct}% hit)${firstStr}` +
     ` out=${usage.outputTokens.toLocaleString('en-US')}${costStr}`
   );
 }
