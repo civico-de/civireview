@@ -146,7 +146,11 @@ server; they cannot write.
 
 All stages share one prompt prefix (PR context, diff, evidence). Stages run one after
 another so that the first one writes the provider's prompt cache and the later ones
-read from it.
+read from it. A cache entry is only reused with the same model, the same tool list and
+the same output settings, so the stages on Anthropic models get their JSON Schema at
+the end of the user prompt and not as an output format; a reply that misses the schema
+is asked for once more. A verifier on another model than the specialists writes the
+prefix again.
 
 ### 3.1 Triage
 

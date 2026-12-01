@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -11,6 +11,7 @@ import {
   stepCountIs,
   type ImagePart,
   type LanguageModel,
+  type LanguageModelUsage,
   type SystemModelMessage,
   type TextPart,
   type ToolSet,
@@ -139,6 +140,23 @@ function lenientObjectOutput<T>(schema: z.ZodType<T>, name: string) {
   };
 }
 
+/**
+ * Appended to the user prompt of an Anthropic stage in place of a native output format:
+ * that format is part of the prompt-cache key, so stages with different schemas would
+ * each write the shared prefix again.
+ */
+function jsonReplyInstruction(schema: z.ZodType): string {
+  return `\n\nReply with one JSON object and nothing else. It must conform to this JSON Schema:\n${JSON.stringify(z.toJSONSchema(schema))}`;
+}
+
+function parseJsonReply<T>(schema: z.ZodType<T>, text: string) {
+  try {
+    return schema.safeParse(extractJsonFromCliText(text));
+  } catch (error) {
+    return { success: false as const, error: error as Error };
+  }
+}
+
 function noStructuredOutputError(
   req: { stage: string },
   parsed: ParsedModelSpec,
@@ -215,7 +233,14 @@ export class AiSdkRunner implements StageRunner {
           : {}),
       });
 
-      const multimodalUserMsg = buildMultimodalUserMessage(req.userPrompt, req.images);
+      const promptSchema = parsed.provider === 'anthropic';
+      const userPrompt = promptSchema
+        ? `${req.userPrompt}${jsonReplyInstruction(req.schema)}`
+        : req.userPrompt;
+      const userMessage: UserModelMessage = buildMultimodalUserMessage(userPrompt, req.images) ?? {
+        role: 'user',
+        content: userPrompt,
+      };
 
       let providerOptions: Record<string, Record<string, string | { type: string }>> | undefined;
       if (parsed.provider === 'anthropic') {
@@ -255,20 +280,14 @@ export class AiSdkRunner implements StageRunner {
         maxOutputTokens: req.maxOutputTokens,
         ...(providerOptions ? { providerOptions } : {}),
         timeout: req.timeoutMs,
-        output: lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage),
+        ...(promptSchema
+          ? {}
+          : { output: lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage) }),
       };
 
       let result;
       try {
-        result = multimodalUserMsg
-          ? await generateText({
-              ...commonCallOptions,
-              messages: [multimodalUserMsg],
-            })
-          : await generateText({
-              ...commonCallOptions,
-              prompt: req.userPrompt,
-            });
+        result = await generateText({ ...commonCallOptions, messages: [userMessage] });
       } catch (err) {
         if (NoObjectGeneratedError.isInstance(err)) {
           throw noStructuredOutputError(
@@ -285,34 +304,67 @@ export class AiSdkRunner implements StageRunner {
         throw err;
       }
 
-      let rawOutput: unknown;
-      try {
-        rawOutput = result.output;
-      } catch (outputErr) {
-        throw noStructuredOutputError(
+      const failure = (cause: unknown, steps: number, text: string | undefined) =>
+        noStructuredOutputError(
           req,
           parsed,
-          {
-            steps: result.steps?.length ?? 0,
-            maxSteps,
-            finishReason: result.finishReason,
-            textLength: result.text?.length ?? 0,
-          },
-          outputErr,
+          { steps, maxSteps, finishReason: result.finishReason, textLength: text?.length ?? 0 },
+          cause,
         );
+      let rawOutput: unknown;
+      // The one request that asks for a reply matching the schema after a first that did not.
+      let repair: Awaited<ReturnType<typeof generateText>> | undefined;
+      if (promptSchema) {
+        let reply = parseJsonReply(req.schema, result.text);
+        if (!reply.success) {
+          repair = await generateText({
+            model,
+            instructions,
+            tools,
+            toolChoice: 'none',
+            messages: [
+              userMessage,
+              ...result.response.messages,
+              {
+                role: 'user',
+                content: `That reply does not conform to the JSON Schema: ${reply.error.message}\nReply with the corrected JSON object and nothing else.`,
+              },
+            ],
+            maxOutputTokens: req.maxOutputTokens,
+            ...(providerOptions ? { providerOptions } : {}),
+            timeout: req.timeoutMs,
+          });
+          reply = parseJsonReply(req.schema, repair.text);
+          if (!reply.success) {
+            throw failure(reply.error, result.steps.length + 1, repair.text);
+          }
+        }
+        rawOutput = reply.data;
+      } else {
+        try {
+          rawOutput = result.output;
+        } catch (outputErr) {
+          throw failure(outputErr, result.steps?.length ?? 0, result.text);
+        }
       }
 
       const validated = req.schema.parse(rawOutput);
-      const rawInputTokens = result.usage.inputTokens ?? 0;
-      const outputTokens = result.usage.outputTokens ?? 0;
-      const cachedInputTokens = result.usage.inputTokenDetails?.cacheReadTokens ?? undefined;
-      const cacheWriteInputTokens = result.usage.inputTokenDetails?.cacheWriteTokens ?? undefined;
+      const steps = [...(result.steps ?? []), ...(repair?.steps ?? [])];
+      const usages = [result.usage, ...(repair ? [repair.usage] : [])];
+      const sum = (pick: (u: LanguageModelUsage) => number | undefined) => {
+        const values = usages.map(pick).filter((v) => v !== undefined);
+        return values.length > 0 ? values.reduce((a, b) => a + b, 0) : undefined;
+      };
+      const rawInputTokens = sum((u) => u.inputTokens) ?? 0;
+      const outputTokens = sum((u) => u.outputTokens) ?? 0;
+      const cachedInputTokens = sum((u) => u.inputTokenDetails?.cacheReadTokens);
+      const cacheWriteInputTokens = sum((u) => u.inputTokenDetails?.cacheWriteTokens);
       const uncachedInputTokens =
-        result.usage.inputTokenDetails?.noCacheTokens ??
+        sum((u) => u.inputTokenDetails?.noCacheTokens) ??
         Math.max(0, rawInputTokens - (cachedInputTokens ?? 0) - (cacheWriteInputTokens ?? 0));
 
-      const stepsCount = result.steps?.length ?? 1;
-      const toolUses = (result.steps ?? []).flatMap((s) =>
+      const stepsCount = steps.length || 1;
+      const toolUses = steps.flatMap((s) =>
         (s.toolCalls ?? []).map((c) => {
           const res = s.toolResults?.find((r) => r.toolCallId === c.toolCallId);
           const output = res ? (JSON.stringify(res.output) ?? '') : undefined;
@@ -327,7 +379,7 @@ export class AiSdkRunner implements StageRunner {
         }),
       );
 
-      const stepUsage = (result.steps ?? []).map((s) => ({
+      const stepUsage = steps.map((s) => ({
         cacheRead: s.usage.inputTokenDetails?.cacheReadTokens ?? 0,
         cacheWrite: s.usage.inputTokenDetails?.cacheWriteTokens ?? 0,
         uncached: s.usage.inputTokenDetails?.noCacheTokens ?? 0,
@@ -364,7 +416,7 @@ export class AiSdkRunner implements StageRunner {
         provider: parsed.provider,
         usage,
         durationMs: Date.now() - start,
-        rawText: result.text,
+        rawText: repair?.text ?? result.text,
       };
     } finally {
       await mcpHandle.close();
