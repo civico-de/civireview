@@ -9,6 +9,7 @@ import {
   type ResolvedCiviReviewConfig,
 } from '../config/schema.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
+import { assertAbHarnessProducedResults } from './ab-harness.ts';
 import { resolveMcpScope } from '../mcp/scope.ts';
 import { buildSharedEvidencePrefix } from '../prompts/shared.ts';
 import { buildCorrectnessPrompt } from '../prompts/specialist-correctness.ts';
@@ -326,6 +327,7 @@ export async function runReviewPipeline(options: RunReviewPipelineOptions): Prom
   const { bundle, filteredPatch, config, cwd } = options;
   const registry = options.registry ?? createRunnerRegistry();
   assertBudgetEnforceable(config);
+  assertAbHarnessProducedResults(bundle);
 
   const mcpScope = resolveMcpScope({
     isPrivateRepo: bundle.pr.isPrivateRepo,

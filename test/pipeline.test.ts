@@ -887,3 +887,80 @@ describe('review pipeline', () => {
     expect(review.verdict).toBe('ISSUES_FOUND');
   });
 });
+
+describe('A/B harness gate', () => {
+  test('a check without any test result stops the review before a model runs', async () => {
+    const config = loadConfig('/tmp/nonexistent-cfg-dir', {});
+    let calls = 0;
+    const runner: StageRunner = {
+      providers: ['anthropic', 'openai', 'google'],
+      async run() {
+        calls += 1;
+        throw new Error('no stage may run');
+      },
+    };
+    const base = makeBundle();
+    const broken = {
+      ...base.abReport.checks[0]!,
+      name: 'base-test-regression',
+      status: 'ERROR' as const,
+      mode: 'exit-status' as const,
+      exitCodeA: 2,
+      exitCodeB: 2,
+      fixed: [],
+      summary: 'exit-status mode: A=2, B=2',
+      outputSnippet: '[stderr]\nckcoretest: core 6.22.alpha1 has no tag',
+      noTestResult: true,
+    };
+    const bundle = makeBundle({
+      abReport: { ...base.abReport, checks: [base.abReport.checks[0]!, broken] },
+    });
+    const run = runReviewPipeline({
+      bundle,
+      filteredPatch: SAMPLE_PATCH,
+      config,
+      cwd: process.cwd(),
+      registry: createRunnerRegistry({ anthropic: runner, openai: runner, google: runner }),
+    });
+    await expect(run).rejects.toThrow(
+      'A/B harness produced no test result; review withheld. base-test-regression: exit-status mode: A=2, B=2 (ckcoretest: core 6.22.alpha1 has no tag)',
+    );
+    expect(calls).toBe(0);
+  });
+
+  test('a matrix check without a result runs the PR on both sides and does not stop the review', async () => {
+    const config = loadConfig('/tmp/nonexistent-cfg-dir', {});
+    const base = makeBundle();
+    const matrix = {
+      ...base.abReport.checks[0]!,
+      name: 'floor-vs-beta-matrix',
+      status: 'ERROR' as const,
+      mode: 'exit-status' as const,
+      exitCodeA: 255,
+      exitCodeB: 255,
+      fixed: [],
+      summary: 'exit-status mode: A=255, B=255',
+      noTestResult: true,
+    };
+    const bundle = makeBundle({
+      abReport: { ...base.abReport, checks: [base.abReport.checks[0]!, matrix] },
+    });
+    let calls = 0;
+    const runner: StageRunner = {
+      providers: ['anthropic', 'openai', 'google'],
+      async run() {
+        calls += 1;
+        throw new Error('stage reached');
+      },
+    };
+    const run = runReviewPipeline({
+      bundle,
+      filteredPatch: SAMPLE_PATCH,
+      config,
+      cwd: process.cwd(),
+      registry: createRunnerRegistry({ anthropic: runner, openai: runner, google: runner }),
+    });
+    await expect(run).rejects.not.toThrow('A/B harness');
+    expect(calls).toBeGreaterThan(0);
+  });
+});

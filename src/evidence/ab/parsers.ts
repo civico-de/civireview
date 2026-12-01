@@ -510,6 +510,7 @@ export function buildAbCheckFromJson(params: {
     counts: parsedJson.counts,
     summary,
     outputSnippet: formatAbOutputSnippet(res.stdout, res.stderr, anyNonZeroExit ? 1 : 0),
+    noTestResult: parsedJson.regressions.length === 0 && (exitStatusBothNonZero || noResult),
   };
 }
 
@@ -598,5 +599,6 @@ export function buildAbCheckFromStdout(params: {
           ? `${parsed.fixed.length} test(s) red on A, green on B`
           : `Internal A/B test runner error (exit ${res.exitCode}) — not a PR failure`,
     outputSnippet: formatAbOutputSnippet(res.stdout, res.stderr, res.exitCode),
+    noTestResult: status === 'ERROR' && parsed.fixed.length === 0,
   };
 }

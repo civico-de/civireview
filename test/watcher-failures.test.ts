@@ -1,11 +1,13 @@
 import { REVIEW_FORMAT } from '../src/github/formatter.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { AbHarnessError } from '../src/engine/ab-harness.ts';
 import { BudgetExceededError } from '../src/engine/budget.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config/loader.ts';
 import {
+  HARNESS_NOTICE,
   loadSeenState,
   runWatcherOnce,
   saveSeenState,
@@ -30,6 +32,7 @@ afterEach(() => {
 function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivateRepo?: boolean) {
   const dir = makeTempDir();
   const config = loadConfig(dir);
+  const notices: Array<{ issue_number: number; body: string }> = [];
   const octokit = {
     rest: {
       search: {
@@ -46,6 +49,10 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
               body: '@civireview',
             })),
           };
+        },
+        async createComment(params: { issue_number: number; body: string }) {
+          notices.push({ issue_number: params.issue_number, body: params.body });
+          return {};
         },
       },
       pulls: {
@@ -110,7 +117,7 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
       deps,
       ...extra,
     } as unknown as Parameters<typeof runWatcherOnce>[0]);
-  return { pass, statePath, pipelineRuns, published, dir };
+  return { pass, statePath, pipelineRuns, published, dir, notices };
 }
 
 describe('watcher failure handling and state file', () => {
@@ -191,6 +198,37 @@ describe('watcher failure handling and state file', () => {
     const fourth = await pass();
     expect(fourth.failed).toHaveLength(0);
     expect(pipelineRuns).toHaveLength(runsBefore);
+  });
+
+  test('a broken harness posts one notice when the mention is given up, never a review', async () => {
+    const { pass, notices, published } = makeFailingSetup(
+      [101],
+      new AbHarnessError(['base-test-regression: exit-status mode: A=2, B=2']),
+    );
+    await pass();
+    await pass();
+    expect(notices).toEqual([]);
+    const third = await pass();
+    expect(third.failed).toHaveLength(1);
+    expect(notices).toEqual([{ issue_number: 7, body: HARNESS_NOTICE }]);
+    await pass();
+    expect(notices).toHaveLength(1);
+    expect(published).toEqual([]);
+    expect(HARNESS_NOTICE).not.toContain('@');
+  });
+
+  test('other failures give up without a notice', async () => {
+    const { pass, notices } = makeFailingSetup([102], new Error('verifier crashed'));
+    await pass();
+    await pass();
+    await pass();
+    expect(notices).toEqual([]);
+  });
+
+  test('a dry run posts no notice', async () => {
+    const { pass, notices } = makeFailingSetup([102], new AbHarnessError(['proof-of-fix: x']));
+    for (let i = 0; i < 4; i++) await pass({ dryRun: true });
+    expect(notices).toEqual([]);
   });
 
   test('an unreadable state file is an error, not an empty state', () => {

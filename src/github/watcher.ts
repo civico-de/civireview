@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Octokit } from '@octokit/rest';
+import { AbHarnessError } from '../engine/ab-harness.ts';
 import { BudgetExceededError } from '../engine/budget.ts';
 import type { TokenUsageTotals } from '../engine/schemas.ts';
 import { resolveModels } from '../config/loader.ts';
@@ -208,6 +209,10 @@ function buildLightweightReplyConfig(config: ResolvedCiviReviewConfig): Resolved
     },
   };
 }
+
+// Posted once a mention is given up on a broken A/B harness. No "@": the bot's own comment must not read as a mention.
+export const HARNESS_NOTICE =
+  "Review not posted: the test environment could not run the tests on the base or on this PR, so the result would not mean anything. This is on our side, not the PR's. Mention civireview again later to retry.";
 
 async function addEyesReaction(octokit: WatcherOctokit, mention: WatcherMention): Promise<void> {
   if (!octokit.rest.reactions) return;
@@ -744,6 +749,20 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           delete state.failedAttempts[key];
         }
         saveSeenState(statePath, state, nowFn());
+        if (giveUp && err instanceof AbHarnessError) {
+          try {
+            await octokit.rest.issues.createComment({
+              owner: mention.owner,
+              repo: mention.repo,
+              issue_number: mention.prNumber,
+              body: HARNESS_NOTICE,
+            });
+          } catch (postErr) {
+            options.logger?.warn(
+              `Could not post the harness notice on ${mention.repoFullName}#${mention.prNumber}: ${postErr instanceof Error ? postErr.message : String(postErr)}`,
+            );
+          }
+        }
       }
       continue;
     }

@@ -173,6 +173,15 @@ The watcher keeps processed comment ids and the budget records in a state file
 review is skipped unless the mention says `--full`. A mention whose processing fails
 counts against the budget and is given up after three attempts.
 
+When the proof of fix or the base-test regression gets no test result from either side
+(no JUnit report and a non-zero exit on both, or a report without a single test case),
+the harness broke, not the PR: side A runs the unchanged base.
+The review then stops before any model runs, nothing is posted, and the mention counts
+as a failed attempt, so the watch run turns red. When the third attempt gives up, the
+bot leaves one short comment on the PR saying that no review follows and why. A PR
+whose own test file stops PHPUnit on base and head alike is caught by the same rule;
+look at the run and mention civireview again once the harness or the PR is fixed.
+
 Limits of the watcher:
 
 - `--max-daily-usd` is checked before a review starts, so the day can end above it by

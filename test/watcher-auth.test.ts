@@ -50,6 +50,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -151,6 +154,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -242,6 +248,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -362,6 +371,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -485,6 +497,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [

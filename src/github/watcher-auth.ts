@@ -54,6 +54,12 @@ export interface WatcherOctokit extends PublisherOctokit {
       }): Promise<{
         data: WatcherCommentItem[];
       }>;
+      createComment(params: {
+        owner: string;
+        repo: string;
+        issue_number: number;
+        body: string;
+      }): Promise<unknown>;
     };
     pulls: PublisherOctokit['rest']['pulls'] & {
       listReviewComments(params: {

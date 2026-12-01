@@ -143,6 +143,8 @@ export const AbCheckResultSchema = z.object({
   counts: z.record(z.string(), z.number()).optional(),
   summary: z.string(),
   outputSnippet: z.string().optional(),
+  // Neither side produced a test result: the harness failed, not the PR.
+  noTestResult: z.boolean().optional(),
 });
 export type AbCheckResult = z.infer<typeof AbCheckResultSchema>;
 

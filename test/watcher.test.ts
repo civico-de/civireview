@@ -49,6 +49,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -149,6 +152,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -277,6 +283,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -428,6 +437,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return { data: [] };
           },
@@ -575,6 +587,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async createComment() {
+            return {};
+          },
           async listComments() {
             return {
               data: [
@@ -709,6 +724,9 @@ describe('github watcher polling & execution', () => {
                 },
               ],
             };
+          },
+          async createComment() {
+            return {};
           },
         },
         pulls: {
