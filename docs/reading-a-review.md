@@ -145,6 +145,8 @@ A `PASS` always lists the routes it covers under *Standalone browser A/B* in
 *Verification*; this check loads pages and does not operate forms. Forms and dialogs are
 clicked through by the review stages where they judge it necessary, and a finding proven
 that way quotes its steps.
+When the PR changes no file the site serves, for example only tests, both sides are the
+same site and the row is `SKIPPED`.
 
 **Code of one CMS integration.** Files named after a CMS (`CRM/Utils/System/Joomla.php`,
 `css/wordpress.css`) do not run on Standalone. civireview records the PR on that CMS

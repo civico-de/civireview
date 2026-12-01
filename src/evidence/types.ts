@@ -197,6 +197,8 @@ export const AbRunReportSchema = z.object({
   checks: z.array(AbCheckResultSchema),
   surfaceDiff: SurfaceDiffReportSchema,
   browserDiff: BrowserDiffReportSchema.optional(),
+  /** Why the browser A/B did not run although nothing was wrong, for a reader of the review. */
+  browserSkipped: z.string().optional(),
   demoArtifactsDir: z.string().optional(),
   demoConsoleErrors: z.array(z.string()).default([]),
   cmsDemos: z.array(CmsDemoResultSchema).default([]),

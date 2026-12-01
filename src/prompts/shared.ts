@@ -180,7 +180,9 @@ New network failures (${bundle.abReport.browserDiff.new_network_failures.length}
 New a11y violations (${bundle.abReport.browserDiff.new_a11y_violations.length}): ${JSON.stringify(bundle.abReport.browserDiff.new_a11y_violations.slice(0, 10))}
 Render regressions (${bundle.abReport.browserDiff.render_regressions.length}): ${JSON.stringify(bundle.abReport.browserDiff.render_regressions.slice(0, 10))}
 Screenshots captured: ${bundle.abReport.browserDiff.screenshots.length}${bundle.abReport.browserDiff.error ? `\nBrowser diff error: ${bundle.abReport.browserDiff.error}` : ''}`
-    : ''
+    : bundle.abReport.browserSkipped
+      ? `\n## Standalone Browser A/B Diff\nNot run: ${bundle.abReport.browserSkipped}`
+      : ''
 }
 
 ## Static Delta

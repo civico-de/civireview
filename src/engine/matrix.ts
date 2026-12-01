@@ -484,6 +484,12 @@ export function buildVerificationMatrix(bundle: EvidenceBundle): {
         });
       }
     }
+  } else if (bundle.abReport.browserSkipped) {
+    matrix.push({
+      check: 'Browser A/B (Standalone)',
+      status: 'SKIPPED',
+      detail: bundle.abReport.browserSkipped,
+    });
   } else if (!bundle.abReport.executed && !isCore) {
     matrix.push(notRun('Browser A/B (Standalone)', 'Standalone browser A/B did not run.'));
   }

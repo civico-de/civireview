@@ -609,6 +609,17 @@ describe('browser smoke probe and score basis', () => {
     );
   });
 
+  test('a browser run left out because both sides are the same is skipped, not unverified', () => {
+    const base = makeBundle();
+    const skipped = makeBundle({
+      abReport: { ...base.abReport, browserDiff: undefined, browserSkipped: 'nothing to compare' },
+    });
+    expect(rowOf(skipped, 'Browser A/B (Standalone)')).toMatchObject({
+      status: 'SKIPPED',
+      detail: 'nothing to compare',
+    });
+  });
+
   test('a regression on the dashboard still fails a smoke-only probe', () => {
     expect(
       rowOf(browser({ smokeOnly: true, new_page_errors: ['boom'] }), 'Browser A/B (Standalone)')

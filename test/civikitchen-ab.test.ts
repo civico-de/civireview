@@ -710,14 +710,14 @@ diff --git a/tests/phpunit/CRM/MyExt/FooTest.php b/tests/phpunit/CRM/MyExt/FooTe
     expect(proofCheck?.basePassingTests).toEqual([]);
   });
 
-  test('test files beyond the proof-of-fix limit are named, five or fewer leave no note', () => {
-    const files = [1, 2, 3, 4, 5, 6].map((n) => `tests/T${n}Test.php`);
+  test('test files beyond the proof-of-fix limit are named, ten or fewer leave no note', () => {
+    const files = Array.from({ length: 11 }, (_, n) => `tests/T${n + 1}Test.php`);
     const notVerified: string[] = [];
-    noteSkippedProofTargets(files.slice(0, 5), notVerified);
+    noteSkippedProofTargets(files.slice(0, 10), notVerified);
     expect(notVerified).toEqual([]);
     noteSkippedProofTargets(files, notVerified);
     expect(notVerified).toEqual([
-      'Proof of fix ran the first 5 changed test files; not run: tests/T6Test.php',
+      'Proof of fix ran the 10 most changed test files; not run: tests/T11Test.php',
     ]);
   });
 

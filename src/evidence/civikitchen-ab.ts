@@ -170,14 +170,23 @@ export interface CiviKitchenAbOutcome {
  */
 async function noopCleanup(): Promise<void> {}
 
-const MAX_PROOF_TEST_FILES = 5;
+const MAX_PROOF_TEST_FILES = 10;
+const AB_TIMEOUT_MS = 600_000;
+/** Each test file runs under a 120 s limit of its own; the stacks' boot comes on top. */
+export const proofTimeoutMs = (targets: number): number =>
+  Math.max(AB_TIMEOUT_MS, 180_000 + targets * 120_000);
+
+/** Orders files by changed lines, so the proof-of-fix file limit drops the least changed. */
+export const mostChangedFirst = <T extends { additions: number; deletions: number }>(
+  files: T[],
+): T[] => files.toSorted((a, b) => b.additions + b.deletions - (a.additions + a.deletions));
 
 /** Names the changed test files that proof of fix leaves out. */
 export function noteSkippedProofTargets(testFiles: string[], notVerified: string[]): void {
   const skipped = testFiles.slice(MAX_PROOF_TEST_FILES);
   if (skipped.length > 0) {
     notVerified.push(
-      `Proof of fix ran the first ${MAX_PROOF_TEST_FILES} changed test files; not run: ${skipped.join(', ')}`,
+      `Proof of fix ran the ${MAX_PROOF_TEST_FILES} most changed test files; not run: ${skipped.join(', ')}`,
     );
   }
 }
@@ -281,6 +290,7 @@ export async function runCiviKitchenAb(
   const cmsDemos: CmsDemoResult[] = [];
   const keptCmsSites: KeptCmsSite[] = [];
   let browserDiff: BrowserDiffReport | undefined;
+  let browserSkipped: string | undefined;
   let keptUrls: { A?: string; B?: string } | undefined;
   let keptComposeFiles: { A?: string; B?: string } | undefined;
 
@@ -371,9 +381,11 @@ export async function runCiviKitchenAb(
       notVerified.push(...surfaceDiff.unverifiedSurfaces);
     }
 
-    const allTouchedTestPhp = diffFiles
-      .filter((f) => f.flags.isTest && f.status !== 'deleted' && /Test\.php$/i.test(f.path))
-      .map((f) => f.path);
+    const allTouchedTestPhp = mostChangedFirst(
+      diffFiles.filter(
+        (f) => f.flags.isTest && f.status !== 'deleted' && /Test\.php$/i.test(f.path),
+      ),
+    ).map((f) => f.path);
     // Core's browser tests run in the proof with `ck ab --browser`; an extension's are not run.
     const runsE2e = repoInfo.kind === 'civicrm-core';
     const skippedE2eTests = runsE2e ? [] : allTouchedTestPhp.filter((p) => isE2eMinkTestPath(p));
@@ -401,6 +413,7 @@ export async function runCiviKitchenAb(
       mounts: string[],
       innerCmd: string[],
       extraFlags: string[] = [],
+      timeoutMs: number = AB_TIMEOUT_MS,
     ): Promise<{
       check: AbCheckResult;
       subOut: string;
@@ -439,7 +452,7 @@ export async function runCiviKitchenAb(
       let withJsonAndSurface = true;
       let withName = true;
       let args = buildArgs(withJsonAndSurface, withName, effectiveInnerCmd);
-      let res = await execFn(args, { timeoutMs: 600_000 });
+      let res = await execFn(args, { timeoutMs });
 
       for (let attempt = 0; attempt < 2; attempt++) {
         if (existsSync(jsonReportPath)) break;
@@ -452,7 +465,7 @@ export async function runCiviKitchenAb(
         if (rejectedName) withName = false;
         if (rejectedJson) withJsonAndSurface = false;
         args = buildArgs(withJsonAndSurface, withName, effectiveInnerCmd);
-        res = await execFn(args, { timeoutMs: 600_000 });
+        res = await execFn(args, { timeoutMs });
       }
 
       // If a PHPUnit --filter matched zero test cases (e.g., inherited/renamed test),
@@ -465,7 +478,7 @@ export async function runCiviKitchenAb(
       ) {
         effectiveInnerCmd = stripFilterArgs(effectiveInnerCmd);
         args = buildArgs(withJsonAndSurface, withName, effectiveInnerCmd);
-        res = await execFn(args, { timeoutMs: 600_000 });
+        res = await execFn(args, { timeoutMs });
       }
 
       // Transient Docker/runner failure retry: if ck ab exited non-zero without
@@ -486,7 +499,7 @@ export async function runCiviKitchenAb(
         console.error(
           `[civireview:ab] ${name} exited ${res.exitCode} without report after ${durSec}s; retrying once (tail: ${formatAbDiagnosticTail(res.stdout, res.stderr)})`,
         );
-        res = await execFn(args, { timeoutMs: 600_000 });
+        res = await execFn(args, { timeoutMs });
       }
 
       if (existsSync(jsonReportPath)) {
@@ -680,6 +693,7 @@ export async function runCiviKitchenAb(
                   proofMounts,
                   buildMultiTargetTestCommand('ckcoretest', targets.map(toTarget)),
                   browser ? ['--browser'] : [],
+                  proofTimeoutMs(targets.length),
                 );
           let proof: Awaited<ReturnType<typeof runAbInvocation>> | undefined;
           if (browserOff && browserTests.length > 0) {
@@ -799,6 +813,8 @@ export async function runCiviKitchenAb(
             imageB,
             proofMounts,
             extProofCmd,
+            [],
+            proofTimeoutMs(extProofTargets.length),
           );
           checks.push(check);
         } else if (skippedE2eTests.length === 0) {
@@ -890,6 +906,7 @@ export async function runCiviKitchenAb(
       });
       surfaceDiff = browserOutcome.surfaceDiff;
       browserDiff = browserOutcome.browserDiff;
+      browserSkipped = browserOutcome.browserSkipped;
       keptUrls = browserOutcome.keptUrls;
       keptComposeFiles = browserOutcome.keptComposeFiles;
     }
@@ -942,6 +959,7 @@ export async function runCiviKitchenAb(
       checks,
       surfaceDiff,
       ...(browserDiff ? { browserDiff } : {}),
+      ...(browserSkipped ? { browserSkipped } : {}),
       demoArtifactsDir,
       demoConsoleErrors,
       cmsDemos,

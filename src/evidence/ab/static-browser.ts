@@ -399,9 +399,14 @@ export interface StandaloneBrowserContext {
 export interface StandaloneBrowserResult {
   surfaceDiff: SurfaceDiffReport;
   browserDiff?: BrowserDiffReport;
+  /** Set when both sides would serve the same site, so no browser run was started. */
+  browserSkipped?: string;
   keptUrls?: { A?: string; B?: string };
   keptComposeFiles?: { A?: string; B?: string };
 }
+
+export const SAME_SITE_ON_BOTH_SIDES =
+  'The PR changes no file the site serves, so base and PR are the same in the browser; nothing to compare.';
 
 /**
  * Runs Standalone Browser A/B verification (`ck ab --page ... --expose`),
@@ -441,6 +446,17 @@ export async function runStandaloneBrowserAb(
   const hasRoutes = routes.pages.length > 0 || routes.anonymousPages.length > 0;
   if (!((browserEnabled && hasRoutes) || ctx.interactiveBrowser || ctx.liveProve)) {
     return { surfaceDiff, browserDiff, keptUrls, keptComposeFiles };
+  }
+  // `ck ab` refuses one image with the same mounts on both sides.
+  const sideMounts = ctx.abMounts.some((m) => m === '--mount-a' || m === '--mount-b');
+  if (ctx.imageA === ctx.imageB && !sideMounts) {
+    return {
+      surfaceDiff,
+      browserDiff,
+      browserSkipped: SAME_SITE_ON_BOTH_SIDES,
+      keptUrls,
+      keptComposeFiles,
+    };
   }
 
   const subOut = join(ctx.outRoot, 'browser-ab');

@@ -9,7 +9,12 @@ import {
   buildMultiTargetTestCommand,
   deriveRegressionTargets,
 } from '../src/evidence/ab/test-targets.ts';
-import { runCiviKitchenAb, type ExecFn } from '../src/evidence/civikitchen-ab.ts';
+import {
+  mostChangedFirst,
+  proofTimeoutMs,
+  runCiviKitchenAb,
+  type ExecFn,
+} from '../src/evidence/civikitchen-ab.ts';
 import {
   collectBaseDriftSinceImage,
   resolveAvailableCivikitchenImage,
@@ -801,5 +806,18 @@ diff --git a/tests/phpunit/CRM/Queue/SqlTest.php b/tests/phpunit/CRM/Queue/SqlTe
     expect(outcome.abReport.notVerified).toContain(
       "Composer dependencies differ from standalone-master's, which does not sync vendor/ at boot; vendor/ is the image's.",
     );
+  });
+});
+
+describe('proof-of-fix file selection', () => {
+  test('the proof of fix keeps the most changed files and gets time for each', () => {
+    const files = [
+      { path: 'a', additions: 1, deletions: 1 },
+      { path: 'b', additions: 20, deletions: 9 },
+      { path: 'c', additions: 1, deletions: 1 },
+    ];
+    expect(mostChangedFirst(files).map((f) => f.path)).toEqual(['b', 'a', 'c']);
+    expect(proofTimeoutMs(1)).toBe(600_000);
+    expect(proofTimeoutMs(10)).toBe(1_380_000);
   });
 });

@@ -12,6 +12,7 @@ import type { ExecFn } from '../src/evidence/civikitchen-ab.ts';
 import {
   resolveExtensionTargets,
   runStandaloneBrowserAb,
+  SAME_SITE_ON_BOTH_SIDES,
   runStaticAndLifecycleChecks,
   UPGRADE_PARITY_SCRIPT,
 } from '../src/evidence/ab/static-browser.ts';
@@ -294,7 +295,18 @@ const taintAt = (level: string, line: number) => taintLine(level).replace(':5:1'
 
 const ENABLED_ON_BOTH = { A: { status: 0 }, B: { status: 0 }, mode: 'exit-status' };
 
-async function probeBrowser(wt: { a: string; b: string }, report?: Record<string, unknown> | null) {
+const SIDE_MOUNTS = [
+  '--mount-a',
+  '/a/ext:/var/www/html/core/ext:ro',
+  '--mount-b',
+  '/b/ext:/var/www/html/core/ext:ro',
+];
+
+async function probeBrowser(
+  wt: { a: string; b: string },
+  report?: Record<string, unknown> | null,
+  abMounts: string[] = SIDE_MOUNTS,
+) {
   const diffFiles =
     parseUnifiedDiff(`diff --git a/ext/widgets/ang/widgetEditor.aff.html b/ext/widgets/ang/widgetEditor.aff.html
 --- a/ext/widgets/ang/widgetEditor.aff.html
@@ -329,7 +341,7 @@ async function probeBrowser(wt: { a: string; b: string }, report?: Record<string
     diffFiles,
     imageA: 'standalone-master',
     imageB: 'standalone-master',
-    abMounts: [],
+    abMounts,
     browserConfig: BrowserConfigSchema.parse({}),
     effectiveCfg: {
       ab: AbConfigSchema.parse({}),
@@ -343,7 +355,12 @@ async function probeBrowser(wt: { a: string; b: string }, report?: Record<string
     surfaceDiff: computeSurfaceDiff(diffFiles, repoInfo),
     notVerified: [],
   });
-  return { call: calls[0]!, browserDiff: res.browserDiff! };
+  return {
+    call: calls[0]!,
+    calls,
+    browserDiff: res.browserDiff!,
+    browserSkipped: res.browserSkipped,
+  };
 }
 
 describe('browser probe of a bundled core extension', () => {
@@ -379,6 +396,16 @@ describe('browser probe of a bundled core extension', () => {
     expect(browserDiff.error).toBe(
       'could not enable widgets (exit unknown on base, unknown on head)',
     );
+  });
+
+  test('one image with the same mounts on both sides starts no browser run', async () => {
+    const res = await probeBrowser(coreWorktrees(), undefined, [
+      '--mount',
+      '/t:/var/www/html/core/tests:ro',
+    ]);
+    expect(res.calls).toEqual([]);
+    expect(res.browserDiff).toBeUndefined();
+    expect(res.browserSkipped).toBe(SAME_SITE_ON_BOTH_SIDES);
   });
 
   test('marks a probe as smoke-only when the extension defines no route', async () => {

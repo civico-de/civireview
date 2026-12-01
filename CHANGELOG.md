@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **No browser A/B when both sides serve the same site**: a PR that changes no file the site serves (tests only, for example) gives both sides the same image and mounts. The browser row then reads *Skipped* with that reason; it used to start `ck ab`, which refuses identical sides, and show its error as *Not verified*.
+- **Proof of fix runs up to ten changed test files, the most changed first** (was the first five in diff order), and its time limit grows with the number of files.
 - **A broken A/B harness withholds the review**: when the proof of fix or the base-test regression gets no test result from either side, the review stops before any model runs and nothing is posted; the mention fails, is retried up to three times, and the watch run turns red. After the last attempt the bot comments once on the PR that no review follows. Such runs used to post a review marked *Not verified* with the A/B checks as "no usable result".
 
 ## [0.8.0] - 2026-11-27
