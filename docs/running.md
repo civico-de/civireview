@@ -232,4 +232,6 @@ watcher on a schedule. It uploads the saved reviews of a run as the workflow art
 `CIVIREVIEW_WATCH_ENABLED` is `true`; the token of the bot account goes into the secret
 `CIVIREVIEW_GITHUB_TOKEN`. The other variables and their defaults are at the top of the
 workflow's steps. [`scripts/external-cron-trigger.sh`](../scripts/external-cron-trigger.sh)
-dispatches the workflow from an external scheduler for faster pickup.
+dispatches the workflow from an external scheduler for faster pickup: every minute it
+reads the repository's newest comments and starts the workflow when one on a pull request
+carries the trigger. Its configuration is described at the top of the script.

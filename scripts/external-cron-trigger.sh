@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# Notification-mode external trigger for civireview's watch-core.yml.
+# External trigger for civireview's watch-core.yml.
 #
-# Polls the @civireview GitHub notifications inbox from an Uberspace cron and
-# dispatches civico-de/civireview's watch-core.yml only when participating
-# "mention" threads change. After each change it re-dispatches every 5 minutes
-# for RECHECK_MINUTES (default 90 = the --wait-for-ci-max-minutes default) so
-# reviews deferred on pending CI are retried once Jenkins finishes. Watch-core
-# deduplicates itself (seen.json), and a pre-flight run with pending_count=0
-# exits after ~30s, so the follow-up dispatches are cheap.
-#
-# The workflow's own mark-as-read bumps a thread's updated_at once after a
-# processed review, which costs one extra idle pre-flight per mention. The
-# inbox is polled with all=true, so viewing it in a browser never drops a
-# queued mention.
+# Reads the newest comments of the watched repository from a cron and dispatches
+# civico-de/civireview's watch-core.yml when one of them carries the trigger. After
+# each such comment it re-dispatches every 5 minutes for RECHECK_MINUTES (default 90 =
+# the --wait-for-ci-max-minutes default), so that reviews deferred on pending CI are
+# retried once it finishes. watch-core deduplicates itself (seen.json), and a
+# pre-flight run with pending_count=0 exits after ~30s, so the follow-up dispatches
+# are cheap. After a gap of more than 10 minutes between two polls it dispatches once,
+# since comments of the gap may lie beyond the 100 it reads.
 #
 # Config (~/.config/civireview-dispatch.env, chmod 600):
-#   GH_NOTIFY_TOKEN="ghp_..."         # Classic PAT on @civireview, 'notifications' scope only
 #   GH_DISPATCH_TOKEN="github_pat_..." # Fine-grained PAT: civico-de/civireview -> Actions: Read & write
 #   # Optional:
+#   # GH_READ_TOKEN="..."             # reads the watched repository; default GH_DISPATCH_TOKEN
+#   # WATCH_REPO="civicrm/civicrm-core"
+#   # TRIGGER="@civireview"
+#   # BOT_LOGIN="civireview"          # its own comments never trigger
 #   # WORKFLOW_REPO="civico-de/civireview"
 #   # WORKFLOW_FILE="watch-core.yml"
 #   # WORKFLOW_REF="main"
@@ -38,11 +37,15 @@ if [ -f "$ENV_FILE" ]; then
   source "$ENV_FILE"
 fi
 
-if [ -z "${GH_NOTIFY_TOKEN:-}" ] || [ -z "${GH_DISPATCH_TOKEN:-}" ]; then
-  echo "Missing GH_NOTIFY_TOKEN and/or GH_DISPATCH_TOKEN in $ENV_FILE" >&2
+if [ -z "${GH_DISPATCH_TOKEN:-}" ]; then
+  echo "Missing GH_DISPATCH_TOKEN in $ENV_FILE" >&2
   exit 1
 fi
 
+GH_READ_TOKEN="${GH_READ_TOKEN:-$GH_DISPATCH_TOKEN}"
+WATCH_REPO="${WATCH_REPO:-civicrm/civicrm-core}"
+TRIGGER="${TRIGGER:-@civireview}"
+BOT_LOGIN="${BOT_LOGIN:-civireview}"
 WORKFLOW_REPO="${WORKFLOW_REPO:-civico-de/civireview}"
 WORKFLOW_FILE="${WORKFLOW_FILE:-watch-core.yml}"
 WORKFLOW_REF="${WORKFLOW_REF:-main}"
@@ -59,50 +62,59 @@ fi
 
 NOW="${NOW_EPOCH:-$(date +%s)}" # test seam for deterministic window tests
 LAST_POLL_FILE="$STATE_DIR/last-poll"
-SEEN_FILE="$STATE_DIR/seen-threads"
+SEEN_FILE="$STATE_DIR/seen-comments"
 ACTIVE_UNTIL_FILE="$STATE_DIR/active-until"
 
 log() { echo "[$(date -u +%FT%TZ)] $*" >&2; }
 
-# Cold start: begin watching from now, never from historical notifications.
+# Cold start: begin watching from now, never from historical comments.
 if [ ! -f "$LAST_POLL_FILE" ]; then
   echo "$NOW" > "$LAST_POLL_FILE"
   : > "$SEEN_FILE"
   echo 0 > "$ACTIVE_UNTIL_FILE"
-  log "cold start: watching $WORKFLOW_REPO/$WORKFLOW_FILE from $(date -u -d "@$NOW" +%FT%TZ 2>/dev/null || echo "$NOW")"
+  log "cold start: watching $WATCH_REPO from $(date -u -d "@$NOW" +%FT%TZ 2>/dev/null || echo "$NOW")"
   exit 0
 fi
 
-# Re-poll a 5-minute overlap and deduplicate by (thread, updated_at) pairs, so
+# Re-poll a 5-minute overlap and deduplicate by (comment, updated_at) pairs, so
 # clock skew between this host and GitHub can never hide a mention.
 OVERLAP=300
+LAST_POLL="$(cat "$LAST_POLL_FILE")"
+touch "$SEEN_FILE"
 SINCE_ISO="$(python3 -c 'import sys,time;print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(int(sys.argv[1]))))' \
-  "$(( $(cat "$LAST_POLL_FILE") - OVERLAP ))")"
+  "$((LAST_POLL - OVERLAP))")"
 
-curl -fsSg --max-time 30 \
-  -H "Authorization: Bearer $GH_NOTIFY_TOKEN" \
-  -H "Accept: application/vnd.github+json" \
-  -H "X-GitHub-Api-Version: 2022-11-28" \
-  -o "$STATE_DIR/notifications.json" \
-  "$GITHUB_API/notifications?all=true&participating=true&per_page=50&since=$SINCE_ISO"
+# Conversation comments and inline review comments are two lists.
+for kind in issues pulls; do
+  curl -fsSg --max-time 30 \
+    -H "Authorization: Bearer $GH_READ_TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    -o "$STATE_DIR/comments-$kind.json" \
+    "$GITHUB_API/repos/$WATCH_REPO/$kind/comments?since=$SINCE_ISO&sort=created&direction=desc&per_page=100"
+done
 
-NEW="$(python3 - "$SEEN_FILE" "$STATE_DIR/notifications.json" <<'PY'
+NEW="$(python3 - "$SEEN_FILE" "$TRIGGER" "$BOT_LOGIN" "$STATE_DIR/comments-issues.json" "$STATE_DIR/comments-pulls.json" <<'PY'
 import json, sys
-seen_path, notifs_path = sys.argv[1], sys.argv[2]
+seen_path, trigger, bot = sys.argv[1], sys.argv[2].lower(), sys.argv[3].lower()
 with open(seen_path) as f:
     seen = {tuple(l.split()) for l in f if l.strip()}
-with open(notifs_path) as f:
-    items = json.load(f)
 new = 0
-for it in items:
-    # participating=true would also surface author/ci_activity events; only
-    # @-mentions may trigger a review.
-    if it.get("reason") != "mention":
-        continue
-    pair = (str(it["id"]), it["updated_at"])
-    if pair not in seen:
-        new = 1
-    seen.add(pair)
+for path in sys.argv[4:]:
+    with open(path) as f:
+        items = json.load(f)
+    for it in items:
+        if trigger not in (it.get("body") or "").lower():
+            continue
+        # Only pull requests are reviewed, and the bot's own reviews quote the trigger.
+        if "/pull/" not in it.get("html_url", ""):
+            continue
+        if ((it.get("user") or {}).get("login") or "").lower() == bot:
+            continue
+        pair = (str(it["id"]), it["updated_at"])
+        if pair not in seen:
+            new = 1
+        seen.add(pair)
 with open(seen_path, "w") as f:
     for pair in sorted(seen, key=lambda p: p[1])[-500:]:
         f.write("%s %s\n" % pair)
@@ -117,7 +129,10 @@ if [ "$NEW" = "1" ]; then
   ACTIVE_UNTIL=$((NOW + RECHECK_MINUTES * 60))
   echo "$ACTIVE_UNTIL" > "$ACTIVE_UNTIL_FILE"
   should_dispatch=1
-  log "new mention activity detected"
+  log "new mention detected"
+elif [ $((NOW - LAST_POLL)) -gt 600 ]; then
+  should_dispatch=1
+  log "poll gap of $((NOW - LAST_POLL))s, dispatching once"
 elif [ "$NOW" -lt "$ACTIVE_UNTIL" ] && [ $(( (NOW / 60) % 5 )) -eq 0 ]; then
   # wait-for-ci recheck slot: keep the workflow polling while CI may still run
   should_dispatch=1
