@@ -141,12 +141,20 @@ function lenientObjectOutput<T>(schema: z.ZodType<T>, name: string) {
 }
 
 /**
- * Appended to the user prompt of a stage whose output format is an envelope shared with
- * other stages: names the variant of `result` that belongs to this stage by its keys.
+ * Appended to the user prompt of an Anthropic stage in place of a native output format:
+ * that format is part of the prompt-cache key, so stages with different schemas would
+ * each write the shared prefix again.
  */
-function envelopeInstruction(schema: z.ZodType): string {
-  const { required = [] } = z.toJSONSchema(schema, { io: 'input' });
-  return `\n\nThe output format allows several shapes for \`result\`. Reply with the one whose required keys are: ${required.join(', ')}.`;
+function jsonReplyInstruction(schema: z.ZodType): string {
+  return `\n\nReply with one JSON object and nothing else. It must conform to this JSON Schema:\n${JSON.stringify(z.toJSONSchema(schema))}`;
+}
+
+function parseJsonReply<T>(schema: z.ZodType<T>, text: string) {
+  try {
+    return schema.safeParse(extractJsonFromCliText(text));
+  } catch (error) {
+    return { success: false as const, error: error as Error };
+  }
 }
 
 function noStructuredOutputError(
@@ -225,9 +233,9 @@ export class AiSdkRunner implements StageRunner {
           : {}),
       });
 
-      const envelope = parsed.provider === 'anthropic' ? req.outputEnvelope : undefined;
-      const userPrompt = envelope
-        ? `${req.userPrompt}${envelopeInstruction(req.schema)}`
+      const promptSchema = parsed.provider === 'anthropic';
+      const userPrompt = promptSchema
+        ? `${req.userPrompt}${jsonReplyInstruction(req.schema)}`
         : req.userPrompt;
       const userMessage: UserModelMessage = buildMultimodalUserMessage(userPrompt, req.images) ?? {
         role: 'user',
@@ -242,8 +250,6 @@ export class AiSdkRunner implements StageRunner {
           anthropic: {
             cacheControl: { type: 'ephemeral' },
             ...(req.effort ? { effort: req.effort } : {}),
-            // The provider switches to a JSON tool above 10 optional fields; the API allows 24.
-            ...(envelope ? { structuredOutputMode: 'outputFormat' } : {}),
           },
         };
       } else if (req.effort && parsed.provider === 'openai') {
@@ -274,9 +280,9 @@ export class AiSdkRunner implements StageRunner {
         maxOutputTokens: req.maxOutputTokens,
         ...(providerOptions ? { providerOptions } : {}),
         timeout: req.timeoutMs,
-        output: envelope
-          ? lenientObjectOutput(envelope, 'StageOutput')
-          : lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage),
+        ...(promptSchema
+          ? {}
+          : { output: lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage) }),
       };
 
       let result;
@@ -305,36 +311,45 @@ export class AiSdkRunner implements StageRunner {
           { steps, maxSteps, finishReason: result.finishReason, textLength: text?.length ?? 0 },
           cause,
         );
-      const outputOf = (from: typeof result, steps: number): unknown => {
-        try {
-          return from.output;
-        } catch (outputErr) {
-          throw failure(outputErr, steps, from.text);
+      let rawOutput: unknown;
+      // The one request that asks for a reply matching the schema after a first that did not.
+      let repair: Awaited<ReturnType<typeof generateText>> | undefined;
+      if (promptSchema) {
+        let reply = parseJsonReply(req.schema, result.text);
+        if (!reply.success) {
+          // The repair request uses the native output format: a stage that spent its
+          // steps on tools can end on an empty reply, and only the format guarantees JSON.
+          try {
+            repair = await generateText({
+              model,
+              instructions,
+              tools,
+              toolChoice: 'none',
+              messages: [
+                userMessage,
+                ...result.response.messages,
+                {
+                  role: 'user',
+                  content: `Your last reply was not a JSON object conforming to the JSON Schema: ${reply.error.message}\nReply with the JSON object and nothing else.`,
+                },
+              ],
+              maxOutputTokens: req.maxOutputTokens,
+              ...(providerOptions ? { providerOptions } : {}),
+              timeout: req.timeoutMs,
+              output: lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage),
+            });
+            reply = { success: true, data: repair.output };
+          } catch (repairErr) {
+            if (!NoObjectGeneratedError.isInstance(repairErr) && !repair) throw repairErr;
+            throw failure(repairErr, result.steps.length + 1, repair?.text);
+          }
         }
-      };
-      let rawOutput = outputOf(result, result.steps?.length ?? 0);
-      // The one request that asks again after an envelope held another stage's shape.
-      let repair: typeof result | undefined;
-      if (envelope) {
-        rawOutput = (rawOutput as { result: unknown }).result;
-        const stageOutput = req.schema.safeParse(rawOutput);
-        if (!stageOutput.success) {
-          repair = await generateText({
-            ...commonCallOptions,
-            toolChoice: 'none',
-            messages: [
-              userMessage,
-              ...result.response.messages,
-              {
-                role: 'user',
-                content: `The object in \`result\` does not conform to the JSON Schema of this stage: ${stageOutput.error.message}\nReply again with the corrected object in \`result\`.`,
-              },
-            ],
-          });
-          rawOutput = (outputOf(repair, result.steps.length + 1) as { result: unknown }).result;
-          const repaired = req.schema.safeParse(rawOutput);
-          if (!repaired.success)
-            throw failure(repaired.error, result.steps.length + 1, repair.text);
+        rawOutput = reply.data;
+      } else {
+        try {
+          rawOutput = result.output;
+        } catch (outputErr) {
+          throw failure(outputErr, result.steps?.length ?? 0, result.text);
         }
       }
 

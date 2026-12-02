@@ -47,7 +47,6 @@ import {
 import {
   FinalReviewSchema,
   SpecialistOutputSchema,
-  StageOutputEnvelopeSchema,
   ThreadReplyOutputSchema,
   TriageOutputSchema,
   VerifierOutputSchema,
@@ -406,31 +405,27 @@ async function executeReviewPipeline(
     verificationMatrix,
   });
   const triageMaxSteps = Math.min(config.review.maxSteps, config.review.triageMaxSteps ?? 10);
-  // What every stage of the review passes on unchanged.
-  const stageBase = {
-    cwd,
-    sharedPrefix,
-    mcpScope,
-    outputEnvelope: StageOutputEnvelopeSchema,
-    maxOutputTokens: config.review.maxOutputTokens,
-    timeoutMs: config.review.stageTimeoutMs,
-  };
+  const maxOutputTokens = config.review.maxOutputTokens;
   logger?.info?.(`Stage 0 (Triage) using ${config.models.triage} [effort=${triageEffort}]`);
   const triagePrompt = buildTriagePrompt(bundle);
   const triageLive = liveFor(config.models.triage);
   const triageResult = await runStage(
     {
-      ...stageBase,
       stage: 'triage',
       model: config.models.triage,
+      cwd,
       systemPrompt: triagePrompt.systemPrompt,
+      sharedPrefix,
       userPrompt: triagePrompt.userPrompt,
       schema: TriageOutputSchema,
       schemaName: 'TriageOutput',
+      mcpScope,
       effort: triageEffort,
       // The tool list of the specialists, so that they reuse the prefix triage caches.
       ...(triageLive.stacks ? { liveStacks: triageLive.stacks } : {}),
       maxSteps: triageMaxSteps,
+      maxOutputTokens,
+      timeoutMs: config.review.stageTimeoutMs,
     },
     registry,
   );
@@ -559,18 +554,22 @@ async function executeReviewPipeline(
     assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
     const res = await runStage(
       {
-        ...stageBase,
         stage: stageName,
         model,
+        cwd,
         systemPrompt: prompt.systemPrompt,
+        sharedPrefix,
         userPrompt: `${prompt.userPrompt}${isUi ? liveUrlsNote : ''}${live.note}`,
         schema: SpecialistOutputSchema,
         schemaName: `SpecialistOutput_${lens}`,
+        mcpScope,
         effort,
         ...(isUi && browserImages.length > 0 ? { images: browserImages } : {}),
         ...(isUi && extraMcpServers ? { extraMcpServers } : {}),
         ...(live.stacks ? { liveStacks: live.stacks } : {}),
         maxSteps: config.review.maxSteps,
+        maxOutputTokens,
+        timeoutMs: config.review.stageTimeoutMs,
       },
       registry,
     );
@@ -641,18 +640,22 @@ async function executeReviewPipeline(
       assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stage);
       const res = await runStage(
         {
-          ...stageBase,
           stage,
           model,
+          cwd,
           systemPrompt: prompt.systemPrompt,
+          sharedPrefix,
           userPrompt: `${prompt.userPrompt}${liveUrlsNote}${live.note}`,
           schema: VerifierOutputSchema,
           schemaName,
+          mcpScope,
           effort,
           ...(browserImages.length > 0 ? { images: browserImages } : {}),
           ...(live.stacks ? { liveStacks: live.stacks } : {}),
           ...(extraMcpServers ? { extraMcpServers } : {}),
           maxSteps: config.review.maxSteps,
+          maxOutputTokens,
+          timeoutMs: config.review.stageTimeoutMs,
         },
         registry,
       );
@@ -757,18 +760,22 @@ async function executeReviewPipeline(
         assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
         const res = await runStage(
           {
-            ...stageBase,
             stage: stageName,
             model,
+            cwd,
             systemPrompt: basePrompt.systemPrompt,
+            sharedPrefix,
             userPrompt: `${basePrompt.userPrompt}${isUi ? liveUrlsNote : ''}${live.note}${followUpDirective}`,
             schema: SpecialistOutputSchema,
             schemaName: `SpecialistOutput_${lead.lens}_followup_${round}`,
+            mcpScope,
             effort,
             ...(isUi && browserImages.length > 0 ? { images: browserImages } : {}),
             ...(isUi && extraMcpServers ? { extraMcpServers } : {}),
             ...(live.stacks ? { liveStacks: live.stacks } : {}),
             maxSteps: config.review.maxSteps,
+            maxOutputTokens,
+            timeoutMs: config.review.stageTimeoutMs,
           },
           registry,
         );

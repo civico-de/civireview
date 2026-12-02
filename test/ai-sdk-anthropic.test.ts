@@ -3,13 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { StageOutputEnvelopeSchema } from '../src/engine/schemas.ts';
 import { AiSdkRunner } from '../src/runners/ai-sdk.ts';
 import type { StageRequest } from '../src/runners/types.ts';
 
 const Schema = z.object({ verdict: z.string() });
-const OtherSchema = z.object({ other: z.number() });
-const Envelope = z.object({ result: z.union([Schema, OtherSchema]) });
 
 type MessagesBody = {
   messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }>;
@@ -75,7 +72,6 @@ function request(schema: z.ZodType = Schema) {
     sharedPrefix: 'SHARED PREFIX',
     userPrompt: 'USER PROMPT',
     schema,
-    outputEnvelope: Envelope,
     effort: 'high',
     maxSteps: 4,
   } as StageRequest<z.infer<typeof Schema>>;
@@ -87,82 +83,48 @@ function userText(body: MessagesBody, index: number): string {
 }
 
 describe('AiSdkRunner against the Anthropic Messages API', () => {
-  test('sends the envelope as output format and returns the stage output inside it', async () => {
-    replies.push('{"result":{"verdict":"ok"}}');
+  test('asks for the schema in the user prompt and sends no output format', async () => {
+    replies.push('{"verdict":"ok"}');
 
     const res = await new AiSdkRunner().run(request());
 
     expect(res.output).toEqual({ verdict: 'ok' });
     expect(requests).toHaveLength(1);
-    expect(JSON.stringify(requests[0]!.output_config?.format)).toContain('"other"');
+    expect(requests[0]!.output_config).toEqual({ effort: 'high' });
+    expect(requests[0]!.tools!.map((t) => t.name)).not.toContain('json');
     expect(userText(requests[0]!, 0)).toStartWith('USER PROMPT');
-    expect(userText(requests[0]!, 0)).toEndWith('required keys are: verdict.');
+    expect(userText(requests[0]!, 0)).toContain('"verdict"');
   });
 
   test('two stages with different schemas send the same tools and output settings', async () => {
-    replies.push('{"result":{"verdict":"ok"}}', '{"result":{"other":1}}');
+    replies.push('{"verdict":"ok"}', '{"other":1}');
 
     await new AiSdkRunner().run(request());
-    const res = await new AiSdkRunner().run(request(OtherSchema));
+    await new AiSdkRunner().run(request(z.object({ other: z.number() })));
 
-    expect(res.output).toEqual({ other: 1 } as never);
     expect(requests[1]!.tools).toEqual(requests[0]!.tools);
     expect(requests[1]!.output_config).toEqual(requests[0]!.output_config);
-    expect(userText(requests[1]!, 0)).toEndWith('required keys are: other.');
   });
 
-  test('the review envelope stays inside the documented limits of the output format', async () => {
-    replies.push('{}');
-    await new AiSdkRunner()
-      .run({ ...request(), outputEnvelope: StageOutputEnvelopeSchema })
-      .catch(() => undefined);
+  test('a reply wrapped in prose is accepted without a second request', async () => {
+    replies.push('Here it is:\n```json\n{"verdict":"ok"}\n```');
 
-    let optional = 0;
-    let unions = 0;
-    const walk = (node: unknown): void => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (!node || typeof node !== 'object') return;
-      const n = node as {
-        properties?: object;
-        required?: string[];
-        anyOf?: unknown;
-        type?: unknown;
-      };
-      if (n.anyOf || Array.isArray(n.type)) unions++;
-      if (n.properties) optional += Object.keys(n.properties).length - (n.required?.length ?? 0);
-      Object.values(node).forEach(walk);
-    };
-    walk(requests[0]!.output_config?.format);
-
-    expect(requests[0]!.tools!.map((t) => t.name)).not.toContain('json');
-    expect(optional).toBeGreaterThan(0);
-    expect(optional).toBeLessThanOrEqual(24);
-    expect(unions).toBeGreaterThan(0);
-    expect(unions).toBeLessThanOrEqual(16);
-  });
-
-  test('a stage without an envelope sends its own schema as output format', async () => {
-    replies.push('{"verdict":"ok"}');
-
-    const res = await new AiSdkRunner().run({ ...request(), outputEnvelope: undefined });
+    const res = await new AiSdkRunner().run(request());
 
     expect(res.output).toEqual({ verdict: 'ok' });
-    expect(JSON.stringify(requests[0]!.output_config?.format)).not.toContain('"other"');
-    expect(userText(requests[0]!, 0)).toBe('USER PROMPT');
+    expect(requests).toHaveLength(1);
   });
 
-  test("an envelope holding another stage's shape is asked for once more, and both requests are counted", async () => {
-    replies.push('{"result":{"other":1}}', '{"result":{"verdict":"ok"}}');
+  test('a reply that misses the schema is asked for once more, and both requests are counted', async () => {
+    replies.push('{"verdict":7}', '{"verdict":"ok"}');
 
     const res = await new AiSdkRunner().run(request());
 
     expect(res.output).toEqual({ verdict: 'ok' });
     expect(requests).toHaveLength(2);
-    expect(userText(requests[1]!, 1)).toContain(
-      'does not conform to the JSON Schema of this stage',
-    );
-    expect(requests[1]!.output_config).toEqual(requests[0]!.output_config);
-    expect(requests[1]!.tools).toEqual(requests[0]!.tools);
+    expect(userText(requests[1]!, 1)).toContain('not a JSON object conforming to the JSON Schema');
+    expect(requests[0]!.output_config?.format).toBeUndefined();
+    expect(requests[1]!.output_config?.format).toBeDefined();
     expect(requests[1]!.tool_choice).toEqual({ type: 'none' });
     expect(res.usage).toMatchObject({
       outputTokens: 10,
@@ -173,21 +135,21 @@ describe('AiSdkRunner against the Anthropic Messages API', () => {
     expect(res.usage!.stepUsage).toHaveLength(2);
   });
 
-  test('a second envelope with the wrong shape fails the stage', async () => {
-    replies.push('{"result":{"other":1}}', '{"result":{"other":2}}');
+  test('an empty reply after a stage spent its steps on tools is asked for with the output format', async () => {
+    replies.push('', '{"verdict":"ok"}');
+
+    const res = await new AiSdkRunner().run(request());
+
+    expect(res.output).toEqual({ verdict: 'ok' });
+    expect(requests[1]!.output_config?.format).toBeDefined();
+  });
+
+  test('a second reply that misses the schema fails the stage', async () => {
+    replies.push('not json', 'still not json');
 
     await expect(new AiSdkRunner().run(request())).rejects.toThrow(
       /Stage "triage" .* produced no structured output after 2\/4 step\(s\)/,
     );
     expect(requests).toHaveLength(2);
-  });
-
-  test('a reply that is no envelope fails the stage without a second request', async () => {
-    replies.push('');
-
-    await expect(new AiSdkRunner().run(request())).rejects.toThrow(
-      /Stage "triage" .* produced no structured output \(finishReason=stop, textLen=0\)/,
-    );
-    expect(requests).toHaveLength(1);
   });
 });

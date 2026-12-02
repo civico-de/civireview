@@ -147,12 +147,11 @@ server; they cannot write.
 All stages share one prompt prefix (PR context, diff, evidence). Stages run one after
 another so that the first one writes the provider's prompt cache and the later ones
 read from it. A cache entry is only reused with the same model, the same tool list and
-the same output settings, so the stages on Anthropic models all send one output format:
-an envelope whose `result` is the output of triage, a specialist or the verifier. The
-prompt names the shape the stage has to fill, and a `result` in another shape is asked
-for once more. The envelope has 18 optional fields; Anthropic's output format allows 24
-in one request, so a new optional field in a stage output counts against that limit.
-A verifier on another model than the specialists writes the
+the same output settings, so the stages on Anthropic models get their JSON Schema at
+the end of the user prompt and not as an output format; a reply that misses the schema
+is asked for once more, that time with the output format. One output format
+holding all three stage schemas is not an option: the API rejects it ("The compiled
+grammar is too large", 18 optional fields and one union, 2026-12-02). A verifier on another model than the specialists writes the
 prefix again.
 
 ### 3.1 Triage
