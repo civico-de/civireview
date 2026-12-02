@@ -99,6 +99,11 @@ export interface StageRequest<T> {
   userPrompt: string;
   schema: z.ZodType<T>;
   schemaName?: string;
+  /**
+   * An object schema shared by the stages of a review, whose `result` holds this stage's
+   * output. Sent as the output format where that format is part of the prompt-cache key.
+   */
+  outputEnvelope?: z.ZodType<{ result: unknown }>;
   mcpScope?: McpScopeResult;
   images?: StageImageInput[];
   liveStacks?: LiveStacks;

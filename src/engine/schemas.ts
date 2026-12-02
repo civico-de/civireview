@@ -261,6 +261,14 @@ export const FinalReviewSchema = z.object({
 });
 export type FinalReview = z.infer<typeof FinalReviewSchema>;
 
+/**
+ * Output format of every stage of one review. The format is part of the prompt-cache
+ * key, so stages that read each other's cached prefix must send the same one.
+ */
+export const StageOutputEnvelopeSchema = z.object({
+  result: z.union([TriageOutputSchema, SpecialistOutputSchema, VerifierOutputSchema]),
+});
+
 export const ThreadReplyOutputSchema = z.object({
   reply: z.string().min(1),
   resolved: z.boolean(),
