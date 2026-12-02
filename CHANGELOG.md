@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Effort per stage in a saved review**: `tokenUsage.byStage[].effort` in `review.json` names the reasoning effort each stage ran at.
 - **Token use per request in a saved review**: each stage in `review.json` lists the cache reads, cache writes and output tokens of every request (`stepUsage`), the size of its prompt parts (`promptChars`) and the full size of each tool result (`toolUses[].outputChars`). The `[stage]` log line shows the first request's cache use as `first_step=read …/write …`.
 
+### Fixed
+
+- **The `search` watcher mode finds a first mention on a pull request**: GitHub's search did not return a pull request more than six hours after its first `@civireview` comment, so four mentions on civicrm-core stayed unanswered. With `--max-age-minutes` the mode also reads the repository's comment lists of that period.
+
 ## [0.8.0] - 2026-11-27
 
 ### Changed

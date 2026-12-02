@@ -41,6 +41,9 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
         },
       },
       issues: {
+        async listCommentsForRepo() {
+          return { data: [] };
+        },
         async listComments() {
           return {
             data: commentIds.map((id) => ({
@@ -56,6 +59,9 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
         },
       },
       pulls: {
+        async listReviewCommentsForRepo() {
+          return { data: [] };
+        },
         async listReviewComments() {
           return { data: [] };
         },

@@ -26,6 +26,17 @@ export interface WatcherCommentItem {
   user?: { login?: string; type?: string } | null;
   author_association?: string;
   created_at?: string;
+  html_url?: string;
+}
+
+export interface RepoCommentsParams {
+  owner: string;
+  repo: string;
+  since: string;
+  sort: 'created';
+  direction: 'desc';
+  per_page: number;
+  page?: number;
 }
 
 export interface WatcherOctokit extends PublisherOctokit {
@@ -54,6 +65,7 @@ export interface WatcherOctokit extends PublisherOctokit {
       }): Promise<{
         data: WatcherCommentItem[];
       }>;
+      listCommentsForRepo(params: RepoCommentsParams): Promise<{ data: WatcherCommentItem[] }>;
       createComment(params: {
         owner: string;
         repo: string;
@@ -71,8 +83,12 @@ export interface WatcherOctokit extends PublisherOctokit {
       }): Promise<{
         data: WatcherCommentItem[];
       }>;
+      listReviewCommentsForRepo(
+        params: RepoCommentsParams,
+      ): Promise<{ data: WatcherCommentItem[] }>;
       get?(params: { owner: string; repo: string; pull_number: number }): Promise<{
         data: {
+          state?: string;
           head?: { sha?: string };
         };
       }>;

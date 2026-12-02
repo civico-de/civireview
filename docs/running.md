@@ -156,7 +156,7 @@ bun run bin/civireview.ts watch \
 
 | Option | Purpose |
 | --- | --- |
-| `--mode search` | find mentions through the search API with any token |
+| `--mode search` | find mentions through the search API and, with `--max-age-minutes`, the repository's comment lists; works with any token |
 | `--mode notifications` | read the notifications of a dedicated bot account; an idle poll costs no rate limit |
 | `--allow`, `--allow-orgs`, `--allow-associations` | who may trigger; at least one is required |
 | `--max-per-hour`, `--max-daily-usd` | budget; mentions beyond it are deferred, not dropped |
@@ -194,7 +194,10 @@ Limits of the watcher:
   overwrite each other's budget records; the workflow uses a concurrency group for this.
 - A poll reads the 30 most recently updated PRs that mention the trigger (`search`) or
   50 notifications (`notifications`), and the first 500 comments of each kind per PR.
-  A mention beyond these is not seen.
+  A mention beyond these is not seen. GitHub's search index can miss a pull request for
+  hours after its first mention, so with `--max-age-minutes` the `search` mode also reads
+  the repository's newest comments of that period (up to 500 of each kind) and takes the
+  pull requests named there.
 - A PR counts as reviewed when a comment on it carries the review marker for the
   current head. Without `botLogin` in the config the author of that comment is not
   checked: anyone who can comment can make a plain mention skip, or move the start of

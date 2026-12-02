@@ -4,6 +4,7 @@ import {
   isAuthorAuthorized,
   makeCommentKey,
   type AuthorAuthPolicy,
+  type RepoCommentsParams,
   type WatcherCommentItem,
   type WatcherMention,
   type WatcherOctokit,
@@ -194,6 +195,45 @@ export interface PollSearchOptions {
 }
 
 /**
+ * Pull requests with a comment naming the trigger since `sinceMs`, read from the repository's
+ * comment lists. The search index can miss a pull request for hours; these lists do not.
+ */
+async function prsWithRecentTrigger(
+  octokit: WatcherOctokit,
+  owner: string,
+  repo: string,
+  trigger: string,
+  sinceMs: number,
+): Promise<number[]> {
+  const since = new Date(sinceMs).toISOString();
+  const needle = trigger.toLowerCase();
+  const numbers = new Set<number>();
+  const lists = [
+    (params: RepoCommentsParams) => octokit.rest.issues.listCommentsForRepo(params),
+    (params: RepoCommentsParams) => octokit.rest.pulls.listReviewCommentsForRepo(params),
+  ];
+  for (const list of lists) {
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+      const res = await list({
+        owner,
+        repo,
+        since,
+        sort: 'created',
+        direction: 'desc',
+        per_page: 100,
+        ...(page > 1 ? { page } : {}),
+      });
+      for (const comment of res.data) {
+        const pr = /\/pull\/(\d+)/.exec(comment.html_url ?? '')?.[1];
+        if (pr && (comment.body ?? '').toLowerCase().includes(needle)) numbers.add(Number(pr));
+      }
+      if (res.data.length < 100) break;
+    }
+  }
+  return [...numbers];
+}
+
+/**
  * Polls GitHub issue/PR search API for PRs containing the trigger mention.
  * By default `includeClosedPrs` is `true` so `@civireview` works on closed/merged PRs too.
  * Zero dedicated bot account required — works with any personal or CI GitHub token.
@@ -235,13 +275,34 @@ export async function pollSearchMentions(options: PollSearchOptions): Promise<Wa
       per_page: 30,
     });
 
-    for (const item of data.items) {
+    const prNumbers = new Set(data.items.map((item) => item.number));
+    if (maxCommentAgeMinutes !== undefined) {
+      const sinceMs = (nowMs ?? Date.now()) - maxCommentAgeMinutes * 60_000;
+      const recent = await prsWithRecentTrigger(octokit, split.owner, split.repo, trigger, sinceMs);
+      for (const prNumber of recent) {
+        if (prNumbers.has(prNumber)) continue;
+        if (!includeClosedPrs) {
+          if (!octokit.rest.pulls.get) {
+            throw new Error('The GitHub client cannot read a pull request state for --open-only.');
+          }
+          const pr = await octokit.rest.pulls.get({
+            owner: split.owner,
+            repo: split.repo,
+            pull_number: prNumber,
+          });
+          if (pr.data.state !== 'open') continue;
+        }
+        prNumbers.add(prNumber);
+      }
+    }
+
+    for (const prNumber of prNumbers) {
       const found = await collectMatchingCommentsForPr({
         octokit,
         repoFullName,
         owner: split.owner,
         repo: split.repo,
-        prNumber: item.number,
+        prNumber,
         trigger,
         policy,
         maxCommentAgeMinutes,

@@ -52,6 +52,9 @@ describe('github watcher polling & execution', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -70,6 +73,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -155,6 +161,9 @@ describe('github watcher polling & execution', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -168,6 +177,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -287,6 +299,9 @@ describe('github watcher polling & execution', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -300,6 +315,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -441,11 +459,17 @@ describe('github watcher polling & execution', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return { data: [] };
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return {
               data: [
@@ -591,6 +615,9 @@ describe('github watcher polling & execution', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -611,6 +638,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -715,6 +745,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         issues: {
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -732,6 +765,9 @@ describe('github watcher polling & execution', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },

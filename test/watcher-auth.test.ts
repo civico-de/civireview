@@ -53,6 +53,9 @@ describe('github watcher auth, budget & dedup', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -85,6 +88,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -157,6 +163,9 @@ describe('github watcher auth, budget & dedup', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -183,6 +192,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -251,6 +263,9 @@ describe('github watcher auth, budget & dedup', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -277,6 +292,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -374,6 +392,9 @@ describe('github watcher auth, budget & dedup', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -410,6 +431,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
@@ -500,6 +524,9 @@ describe('github watcher auth, budget & dedup', () => {
           async createComment() {
             return {};
           },
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
           async listComments() {
             return {
               data: [
@@ -515,6 +542,9 @@ describe('github watcher auth, budget & dedup', () => {
           },
         },
         pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
           async listReviewComments() {
             return { data: [] };
           },
