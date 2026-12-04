@@ -157,6 +157,8 @@ jobs:
           CIVICRM_MCP_URL: ''
           CIVICRM_MCP_TOKEN: ''
           CIVICRM_KNOWLEDGE_MCP_TOKEN: ''
+          # A guest token reads only the public index; it names the review as its own caller.
+          CIVICRM_MCP_GUEST_TOKEN: ${{ secrets.CIVICRM_MCP_GUEST_TOKEN }}
           CIVIKITCHEN_PATH: ${{ github.workspace }}/.civikitchen-tool
           WATCH_MODE: ${{ vars.CIVIREVIEW_WATCH_MODE || 'notifications' }}
           WATCH_REPOS: ${{ vars.CIVIREVIEW_WATCH_REPOS || 'civicrm/civicrm-core' }}

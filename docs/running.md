@@ -37,7 +37,9 @@ users with write access to the repository, plus `allowed_users` and members of
 
 A private repository may add `runs_on` (a self-hosted runner label) and `mcp_team_url`
 with the secret `CIVICRM_KNOWLEDGE_MCP_TOKEN`; both are ignored for public
-repositories.
+repositories. A public repository may set the secret `CIVICRM_MCP_GUEST_TOKEN`, a guest
+token of the knowledge server: it reads only the public index, as anonymous access does,
+but the server's call log then counts the reviews as their own caller.
 
 ## Comment flags
 

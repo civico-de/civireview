@@ -99,6 +99,8 @@ on:
         required: false
       CIVICRM_KNOWLEDGE_MCP_TOKEN:
         required: false
+      CIVICRM_MCP_GUEST_TOKEN:
+        required: false
 
 # Least-privilege root: every job explicitly declares only the permissions it needs.
 permissions: {}
@@ -533,6 +535,8 @@ jobs:
           CIVICRM_MCP_URL: ${{ needs.authorize.outputs.is_private == 'true' && inputs.mcp_team_url || '' }}
           CIVICRM_KNOWLEDGE_MCP_TOKEN: ${{ needs.authorize.outputs.is_private == 'true' && secrets.CIVICRM_KNOWLEDGE_MCP_TOKEN || '' }}
           CIVICRM_MCP_TOKEN: ${{ needs.authorize.outputs.is_private == 'true' && secrets.CIVICRM_KNOWLEDGE_MCP_TOKEN || '' }}
+          # A guest token reads only the public index; it names the review as its own caller.
+          CIVICRM_MCP_GUEST_TOKEN: ${{ secrets.CIVICRM_MCP_GUEST_TOKEN }}
           REPO_SLUG: ${{ github.repository }}
           PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
           COMMENT_ID: ${{ needs.authorize.outputs.comment_id }}
