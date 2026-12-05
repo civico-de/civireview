@@ -495,13 +495,14 @@ describe('github watcher auth, budget & dedup', () => {
     expect(loadSeenState(statePath).seenCommentKeys).toHaveLength(0);
   });
 
-  test('waitForCi defers reviews while CI/Jenkins is pending and proceeds once finished or --full', async () => {
+  test('waitForCi requires completed CI even for old mentions and explicit full reviews', async () => {
     const dir = makeTempDir();
     const statePath = join(dir, 'seen.json');
     const config = loadConfig(dir, { preset: 'sonnet-opus' });
     const nowMs = Date.parse('2026-11-23T12:00:00Z');
     let ciState: 'pending' | 'success' = 'pending';
     let markedRead = 0;
+    let body = '@civireview';
 
     const octokit: WatcherOctokit = {
       rest: {
@@ -532,7 +533,7 @@ describe('github watcher auth, budget & dedup', () => {
               data: [
                 {
                   id: 801,
-                  body: '@civireview',
+                  body,
                   user: { login: 'eileenmcnaughton' },
                   author_association: 'MEMBER',
                   created_at: '2026-11-23T11:50:00Z',
@@ -559,6 +560,11 @@ describe('github watcher auth, budget & dedup', () => {
           },
           async createReplyForReviewComment() {
             return { data: { id: 1 } };
+          },
+        },
+        checks: {
+          async listForRef() {
+            return { data: { check_runs: [] } };
           },
         },
         repos: {
@@ -588,7 +594,6 @@ describe('github watcher auth, budget & dedup', () => {
       repos: ['civicrm/civicrm-core'],
       allowedOrgs: ['civicrm'],
       waitForCi: true,
-      waitForCiMaxMinutes: 90,
       checkOnly: true,
       statePath,
       config,
@@ -607,7 +612,6 @@ describe('github watcher auth, budget & dedup', () => {
       repos: ['civicrm/civicrm-core'],
       allowedOrgs: ['civicrm'],
       waitForCi: true,
-      waitForCiMaxMinutes: 90,
       checkOnly: true,
       statePath,
       config,
@@ -618,22 +622,22 @@ describe('github watcher auth, budget & dedup', () => {
     expect(ready.waitingForCi).toHaveLength(0);
     expect(ready.pending.map((m) => m.commentId)).toEqual([801]);
 
-    // 3. If Jenkins stays pending past waitForCiMaxMinutes -> proceeds anyway
+    // An old trigger and --full still require a successful head.
+    body = '@civireview --full';
     ciState = 'pending';
     const timedOut = await runWatcherOnce({
       mode: 'search',
       repos: ['civicrm/civicrm-core'],
       allowedOrgs: ['civicrm'],
       waitForCi: true,
-      waitForCiMaxMinutes: 5,
       checkOnly: true,
       statePath,
       config,
       repoRoot: dir,
       octokit,
-      now: () => nowMs,
+      now: () => nowMs + 24 * 3_600_000,
     });
-    expect(timedOut.waitingForCi).toHaveLength(0);
-    expect(timedOut.pending.map((m) => m.commentId)).toEqual([801]);
+    expect(timedOut.waitingForCi.map((m) => m.commentId)).toEqual([801]);
+    expect(timedOut.pending).toHaveLength(0);
   });
 });

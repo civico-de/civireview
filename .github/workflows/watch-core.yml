@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Preview reviews without posting to GitHub
+        description: Preview work without posting to the pull request
         required: false
         type: boolean
         default: true
@@ -39,20 +39,28 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: civireview-watch-civicrm-core
-  # Never cancel an in-flight A/B review when the next 5-minute poll fires
   cancel-in-progress: false
 
 jobs:
-  watch-core:
-    name: Poll & Review civicrm/civicrm-core Mentions
-    # Safe by default: scheduled runs stay idle until repository variable
-    # CIVIREVIEW_WATCH_ENABLED is explicitly set to 'true'.
-    if: github.event_name == 'workflow_dispatch' || vars.CIVIREVIEW_WATCH_ENABLED == 'true'
+  poll:
+    name: Poll mentions and dispatch PR workers
+    if: github.ref_name == github.event.repository.default_branch && (github.event_name == 'workflow_dispatch' || vars.CIVIREVIEW_WATCH_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
+    env:
+      MAX_PER_HOUR: ${{ vars.CIVIREVIEW_MAX_PER_HOUR || '10' }}
+      MAX_DAILY_USD: ${{ vars.CIVIREVIEW_MAX_DAILY_USD || '15' }}
+      REVIEW_BUDGET_USD: ${{ vars.CIVIREVIEW_REVIEW_BUDGET_USD || '2' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      PRESET: ${{ inputs.preset || vars.CIVIREVIEW_PRESET || 'sonnet-opus' }}
+      EFFORT: ${{ inputs.effort || vars.CIVIREVIEW_EFFORT || 'auto' }}
+      DEPTH: ${{ inputs.depth || vars.CIVIREVIEW_DEPTH || 'deep' }}
+      AB_ENABLED: ${{ github.event_name != 'workflow_dispatch' || inputs.ab_enabled }}
+      MAX_AGE_MINUTES: ${{ inputs.max_age_minutes || vars.CIVIREVIEW_MAX_AGE_MINUTES || '1440' }}
     steps:
       - name: Check out civireview
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,16 +75,30 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Restore watcher state cache
+      - name: Restore coordinator state
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .civireview-state
-          key: civireview-watch-core-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            civireview-poll-v2-
             civireview-watch-core-v1-
 
-      - name: Fast pre-flight check for pending @civireview mentions
-        id: check
+      - name: Set worker options
+        run: |
+          settings="$(jq -nc --arg preset "$PRESET" --arg effort "$EFFORT" --arg depth "$DEPTH" \
+            --argjson dryRun "$DRY_RUN" --argjson abEnabled "$AB_ENABLED" --arg maxAgeMinutes "$MAX_AGE_MINUTES" \
+            '{$preset,$effort,$depth,$dryRun,$abEnabled,$maxAgeMinutes}')"
+          echo "WORKER_SETTINGS=$settings" >> "$GITHUB_ENV"
+
+      - name: Reconcile completed workers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p .civireview-state
+          bun scripts/dispatch-watch-work.ts reconcile
+
+      - name: Find eligible PRs
         env:
           GITHUB_TOKEN: ${{ secrets.CIVIREVIEW_GITHUB_TOKEN }}
           WATCH_MODE: ${{ vars.CIVIREVIEW_WATCH_MODE || 'notifications' }}
@@ -84,19 +106,12 @@ jobs:
           ALLOW_ORGS: ${{ vars.CIVIREVIEW_ALLOW_ORGS || 'civicrm' }}
           ALLOW_ASSOCIATIONS: ${{ vars.CIVIREVIEW_ALLOW_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR,CONTRIBUTOR' }}
           ALLOW_USERS: ${{ vars.CIVIREVIEW_ALLOW_USERS || '' }}
-          MAX_PER_HOUR: ${{ vars.CIVIREVIEW_MAX_PER_HOUR || '10' }}
-          MAX_DAILY_USD: ${{ vars.CIVIREVIEW_MAX_DAILY_USD || '15' }}
-          MAX_AGE_MINUTES: ${{ inputs.max_age_minutes || vars.CIVIREVIEW_MAX_AGE_MINUTES || '1440' }}
           WAIT_FOR_CI: ${{ vars.CIVIREVIEW_WAIT_FOR_CI || 'true' }}
           TRIGGER_STR: ${{ vars.CIVIREVIEW_TRIGGER || '@civireview' }}
-          BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN }}
+          BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN || 'civireview' }}
         run: |
           set -euo pipefail
-          if [ -z "${GITHUB_TOKEN:-}" ]; then
-            echo "Missing secret CIVIREVIEW_GITHUB_TOKEN. Configure a classic PAT for the @civireview account with scopes 'public_repo' and 'notifications' (or 'public_repo' with CIVIREVIEW_WATCH_MODE=search)." >&2
-            exit 1
-          fi
-
+          : "${GITHUB_TOKEN:?Missing CIVIREVIEW_GITHUB_TOKEN}"
           ARGS=(
             watch
             --mode "$WATCH_MODE"
@@ -108,7 +123,7 @@ jobs:
             --max-age-minutes "$MAX_AGE_MINUTES"
             --lock-models
             --state "$PWD/.civireview-state/seen.json"
-            --check-only
+            --plan-work
           )
           if [ "$WAIT_FOR_CI" = "true" ]; then
             ARGS+=(--wait-for-ci)
@@ -123,118 +138,40 @@ jobs:
             ARGS+=(--allow "$ALLOW_USERS")
           fi
 
-          CHECK_JSON="$(bun run bin/civireview.ts "${ARGS[@]}")"
-          echo "$CHECK_JSON"
-          PENDING_COUNT="$(printf '%s' "$CHECK_JSON" | bun -e 'const data = JSON.parse(await Bun.stdin.text()); console.log(Number(data.pendingCount || 0));')"
-          echo "pending_count=$PENDING_COUNT" >> "$GITHUB_OUTPUT"
+          if [[ "$DRY_RUN" == true ]]; then ARGS+=(--dry-run); fi
+          bun run bin/civireview.ts "${ARGS[@]}" > .civireview-state/plan.json
 
-      - name: Check out CiviKitchen (only when mentions are pending)
-        if: steps.check.outputs.pending_count != '0'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: civico-de/civikitchen
-          ref: ${{ vars.CIVIKITCHEN_REF || 'v1' }}
-          path: .civikitchen-tool
-          persist-credentials: false
-
-      - name: Blobless-clone civicrm/civicrm-core (only when mentions are pending)
-        if: steps.check.outputs.pending_count != '0'
+      - name: Reserve worker budgets
+        id: plan
         run: |
-          set -euo pipefail
-          git clone --filter=blob:none https://github.com/civicrm/civicrm-core.git .target-core
+          bun scripts/dispatch-watch-work.ts prepare
 
-      - name: Run civireview watch pass
-        if: steps.check.outputs.pending_count != '0'
-        env:
-          GITHUB_TOKEN: ${{ secrets.CIVIREVIEW_GITHUB_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
-          CIVICRM_JENKINS_USER: ${{ secrets.CIVICRM_JENKINS_USER }}
-          CIVICRM_JENKINS_TOKEN: ${{ secrets.CIVICRM_JENKINS_TOKEN }}
-          # SECURITY INVARIANT: civicrm/civicrm-core is public; never inject team MCP credentials.
-          CIVICRM_MCP_URL: ''
-          CIVICRM_MCP_TOKEN: ''
-          CIVICRM_KNOWLEDGE_MCP_TOKEN: ''
-          # A guest token reads only the public index; it names the review as its own caller.
-          CIVICRM_MCP_GUEST_TOKEN: ${{ secrets.CIVICRM_MCP_GUEST_TOKEN }}
-          CIVIKITCHEN_PATH: ${{ github.workspace }}/.civikitchen-tool
-          WATCH_MODE: ${{ vars.CIVIREVIEW_WATCH_MODE || 'notifications' }}
-          WATCH_REPOS: ${{ vars.CIVIREVIEW_WATCH_REPOS || 'civicrm/civicrm-core' }}
-          ALLOW_ORGS: ${{ vars.CIVIREVIEW_ALLOW_ORGS || 'civicrm' }}
-          ALLOW_ASSOCIATIONS: ${{ vars.CIVIREVIEW_ALLOW_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR,CONTRIBUTOR' }}
-          ALLOW_USERS: ${{ vars.CIVIREVIEW_ALLOW_USERS || '' }}
-          PRESET_VAL: ${{ inputs.preset || vars.CIVIREVIEW_PRESET || 'sonnet-opus' }}
-          EFFORT_VAL: ${{ inputs.effort || vars.CIVIREVIEW_EFFORT || 'auto' }}
-          DEPTH_VAL: ${{ inputs.depth || vars.CIVIREVIEW_DEPTH || 'deep' }}
-          # `a && b || 'true'` would turn an unchecked box back into true.
-          AB_ENABLED: ${{ github.event_name != 'workflow_dispatch' || inputs.ab_enabled }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
-          MAX_PER_HOUR: ${{ vars.CIVIREVIEW_MAX_PER_HOUR || '10' }}
-          MAX_DAILY_USD: ${{ vars.CIVIREVIEW_MAX_DAILY_USD || '15' }}
-          MAX_AGE_MINUTES: ${{ inputs.max_age_minutes || vars.CIVIREVIEW_MAX_AGE_MINUTES || '1440' }}
-          WAIT_FOR_CI: ${{ vars.CIVIREVIEW_WAIT_FOR_CI || 'true' }}
-          TRIGGER_STR: ${{ vars.CIVIREVIEW_TRIGGER || '@civireview' }}
-          BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN }}
-        run: |
-          set -euo pipefail
-          ARGS=(
-            watch
-            --cwd "$PWD/.target-core"
-            --mode "$WATCH_MODE"
-            --repos "$WATCH_REPOS"
-            --allow-orgs "$ALLOW_ORGS"
-            --trigger "$TRIGGER_STR"
-            --preset "$PRESET_VAL"
-            --effort "$EFFORT_VAL"
-            --depth "$DEPTH_VAL"
-            --max-per-hour "$MAX_PER_HOUR"
-            --max-daily-usd "$MAX_DAILY_USD"
-            --max-age-minutes "$MAX_AGE_MINUTES"
-            --lock-models
-            --state "$PWD/.civireview-state/seen.json"
-            --out "$PWD/review-out"
-            --once
-          )
-          if [ "$WAIT_FOR_CI" = "true" ]; then
-            ARGS+=(--wait-for-ci)
-          fi
-          if [ -n "$BOT_LOGIN" ]; then
-            ARGS+=(--bot-login "$BOT_LOGIN")
-          fi
-          if [ -n "$ALLOW_ASSOCIATIONS" ]; then
-            ARGS+=(--allow-associations "$ALLOW_ASSOCIATIONS")
-          fi
-          if [ -n "$ALLOW_USERS" ]; then
-            ARGS+=(--allow "$ALLOW_USERS")
-          fi
-          if [ "$AB_ENABLED" = "true" ]; then
-            ARGS+=(--ab)
-          else
-            ARGS+=(--no-ab)
-          fi
-          if [ "$DRY_RUN" = "true" ]; then
-            ARGS+=(--dry-run)
-          fi
-          bun run bin/civireview.ts "${ARGS[@]}"
-
-      # Public artifact: the watcher saves reviews of public repositories only.
-      - name: Upload saved reviews
-        if: always() && steps.check.outputs.pending_count != '0'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: civireview-reviews-${{ github.run_id }}-${{ github.run_attempt }}
-          path: review-out/
-          retention-days: 90
-          if-no-files-found: ignore
-
-      - name: Save watcher state cache
-        if: >
-          always() &&
-          steps.check.outputs.pending_count != '0' &&
-          !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+      - name: Save coordinator state before dispatch
+        if: steps.plan.outputs.changed == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .civireview-state
-          key: civireview-watch-core-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify saved reservations
+        id: saved
+        if: steps.plan.outputs.changed == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .civireview-state
+          key: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Dispatch eligible PR workers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/dispatch-watch-work.ts send
+
+      - name: Waiting for CI
+        if: steps.plan.outputs.waiting == 'true' && env.DRY_RUN != 'true'
+        run: echo "Queued work will be checked again."
+
+      - name: CI queue drained
+        if: steps.plan.outputs.waiting == 'false' && env.DRY_RUN != 'true'
+        run: echo "No queued work remains."

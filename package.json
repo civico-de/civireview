@@ -13,9 +13,9 @@
     "test": "bun test",
     "eval": "bun run evals/live-prove.ts",
     "typecheck": "bunx tsc --noEmit",
-    "lint": "oxlint bin src test evals",
-    "format": "oxfmt bin src test evals",
-    "format:check": "oxfmt --check bin src test evals"
+    "lint": "oxlint bin src test evals scripts",
+    "format": "oxfmt bin src test evals scripts",
+    "format:check": "oxfmt --check bin src test evals scripts"
   },
   "engines": {
     "bun": ">=1.1.0"

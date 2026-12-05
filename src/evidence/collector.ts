@@ -14,6 +14,8 @@ import {
   type PrMetadata,
 } from './types.ts';
 
+export class CiHeadChangedError extends Error {}
+
 export interface CollectEvidenceOptions {
   repoRoot: string;
   config: ResolvedCiviReviewConfig;
@@ -24,6 +26,7 @@ export interface CollectEvidenceOptions {
   prNumber?: number;
   githubToken?: string;
   incremental?: boolean;
+  expectedHeadSha?: string;
   // Local git diff fallback mode:
   baseSha?: string;
   headSha?: string;
@@ -100,6 +103,9 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
       config,
     });
     pr = gh.pr;
+    if (options.expectedHeadSha && pr.headSha !== options.expectedHeadSha) {
+      throw new CiHeadChangedError('The pull request head changed after the CI check.');
+    }
     rawDiffText = gh.diffText;
     rawFullDiffText = gh.fullDiffText;
     comments = gh.comments;

@@ -20,7 +20,11 @@ let home = '';
 let comments: { issues: Comment[]; pulls: Comment[] };
 let runs: Array<{ status: string }>;
 let commentQueries: string[];
+let runQueries: string[];
 let dispatches: unknown[];
+let latest: { id: number; status: string; conclusion: string; created_at: string };
+let marker: { name: string; conclusion: string };
+let jobReads: number;
 
 const mention = (over: Partial<Comment> = {}): Comment => ({
   id: 1,
@@ -36,7 +40,16 @@ beforeEach(() => {
   comments = { issues: [], pulls: [] };
   runs = [];
   commentQueries = [];
+  runQueries = [];
   dispatches = [];
+  latest = {
+    id: 912,
+    status: 'completed',
+    conclusion: 'success',
+    created_at: new Date((T0 + 60) * 1000).toISOString(),
+  };
+  marker = { name: 'Waiting for CI', conclusion: 'success' };
+  jobReads = 0;
   server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -46,7 +59,22 @@ beforeEach(() => {
         commentQueries.push(url.search);
         return Response.json(comments[list[1] as 'issues' | 'pulls']);
       }
-      if (url.pathname.endsWith('/runs')) return Response.json({ workflow_runs: runs });
+      if (
+        url.pathname.endsWith('/runs') &&
+        url.searchParams.get('event') === 'workflow_dispatch' &&
+        url.searchParams.get('branch') === 'main'
+      ) {
+        return Response.json({ workflow_runs: [latest] });
+      }
+      if (url.pathname.endsWith('/actions/runs/912/jobs')) {
+        jobReads++;
+        return Response.json({ jobs: [{ conclusion: 'success', steps: [marker] }] });
+      }
+      if (url.pathname.endsWith('/runs')) {
+        runQueries.push(url.pathname);
+        const isPoll = url.pathname.endsWith('/workflows/watch-core.yml/runs');
+        return Response.json({ workflow_runs: isPoll ? runs : [{ status: 'in_progress' }] });
+      }
       if (url.pathname.endsWith('/dispatches') && req.method === 'POST') {
         dispatches.push(await req.json());
         return new Response(null, { status: 204 });
@@ -61,7 +89,7 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function poll(now: number): Promise<string> {
+async function poll(now: number, recheckMinutes = 90): Promise<string> {
   const proc = Bun.spawn(['bash', SCRIPT], {
     env: {
       PATH: process.env.PATH,
@@ -71,11 +99,12 @@ async function poll(now: number): Promise<string> {
       GH_DISPATCH_TOKEN: 'test-token',
       GITHUB_API: `http://127.0.0.1:${server.port}`,
       NOW_EPOCH: String(now),
+      RECHECK_MINUTES: String(recheckMinutes),
     },
     stderr: 'pipe',
   });
   const log = await new Response(proc.stderr).text();
-  expect(await proc.exited).toBe(0);
+  expect(await proc.exited, log).toBe(0);
   return log;
 }
 
@@ -156,6 +185,14 @@ test('a gap of more than ten minutes between two polls dispatches once', async (
   expect(dispatches).toHaveLength(1);
 });
 
+test('a running PR worker leaves the poll available for a new mention', async () => {
+  await poll(T0);
+  comments.issues = [mention()];
+  await poll(T0 + 60);
+  expect(runQueries).toEqual(['/repos/civico-de/civireview/actions/workflows/watch-core.yml/runs']);
+  expect(dispatches).toHaveLength(1);
+});
+
 test('a queued or running workflow is not dispatched again', async () => {
   await poll(T0);
   comments.issues = [mention()];
@@ -166,3 +203,34 @@ test('a queued or running workflow is not dispatched again', async () => {
   expect(log).toContain('already queued or running');
   expect(dispatches).toHaveLength(0);
 });
+
+test('continues past the initial window until a completed watcher drains its CI queue', async () => {
+  await poll(T0, 1);
+  comments.issues = [mention()];
+  await poll(T0 + 60, 1);
+  await poll(T0 + 240, 1);
+  expect(dispatches).toHaveLength(2);
+  marker.name = 'CI queue drained';
+  await poll(T0 + 540, 1);
+  expect(jobReads).toBe(2);
+
+  marker.name = 'Waiting for CI';
+  await poll(T0 + 840, 1);
+  expect(jobReads).toBe(2);
+  expect(dispatches).toHaveLength(2);
+});
+
+for (const scenario of ['dry run', 'unrelated step', 'failed run', 'older run']) {
+  test(`ends extended polling without a current positive workflow signal: ${scenario}`, async () => {
+    await poll(T0, 1);
+    comments.issues = [mention()];
+    await poll(T0 + 60, 1);
+    if (scenario === 'dry run') marker.conclusion = 'skipped';
+    if (scenario === 'unrelated step') marker.name = 'Upload saved reviews';
+    if (scenario === 'failed run') latest.conclusion = 'failure';
+    if (scenario === 'older run') latest.created_at = new Date(T0 * 1000).toISOString();
+    await poll(T0 + 240, 1);
+    await poll(T0 + 540, 1);
+    expect(dispatches).toHaveLength(1);
+  });
+}

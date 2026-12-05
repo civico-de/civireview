@@ -241,6 +241,7 @@ export const CiStatusReportSchema = z.object({
   overallState: z.enum(['success', 'failure', 'pending', 'unknown']),
   checks: z.array(CiCheckItemSchema),
   jenkinsBatchUrl: z.string().optional(),
+  failureEvidenceComplete: z.boolean().optional(),
   jenkinsFailedTests: z.array(z.string()),
   jenkinsFailureDetails: z.array(z.string()).optional(),
   summary: z.string(),

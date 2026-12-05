@@ -1,0 +1,178 @@
+name: CiviReview PR worker
+run-name: watch-pr:${{ inputs.work_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      work_id:
+        description: Coordinator reservation ID
+        required: true
+        type: string
+      item:
+        description: Reserved mention and CI phase (JSON)
+        required: true
+        type: string
+      settings:
+        description: Review options and reserved budget (JSON)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    name: ${{ fromJSON(inputs.item).kind }} ${{ fromJSON(inputs.item).repoFullName }}#${{ fromJSON(inputs.item).prNumber }}
+    if: github.ref_name == github.event.repository.default_branch && github.actor == 'github-actions[bot]' && github.run_attempt == 1
+    concurrency:
+      group: civireview-pr-${{ fromJSON(inputs.item).repoFullName }}-${{ fromJSON(inputs.item).prNumber }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ITEM: ${{ inputs.item }}
+      DRY_RUN: ${{ fromJSON(inputs.settings).dryRun }}
+      WORK_ID: ${{ inputs.work_id }}
+      WORK_KIND: ${{ fromJSON(inputs.item).kind }}
+      TARGET_REPO: ${{ fromJSON(inputs.item).repoFullName }}
+      WATCH_REPOS: ${{ vars.CIVIREVIEW_WATCH_REPOS || 'civicrm/civicrm-core' }}
+      STATE_PATH: .civireview-pr/seen.json
+      RESULT_PATH: watch-result.json
+      RECEIPT_PATH: receipt.json
+    steps:
+      - name: Check out civireview
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate worker inputs
+        id: validate
+        env:
+          SETTINGS: ${{ inputs.settings }}
+        run: |
+          set -euo pipefail
+          [[ "$WORK_ID" =~ ^[A-Za-z0-9._~-]+$ ]]
+          jq -en --argjson i "$ITEM" --argjson s "$SETTINGS" --arg repos "$WATCH_REPOS" '
+            ($i.repoFullName | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) and
+            ($repos | split(",") | map(gsub("^ +| +$"; "") | ascii_downcase) | index($i.repoFullName | ascii_downcase) != null) and
+            ($i.prNumber | type == "number" and . > 0 and floor == .) and
+            ($i.kind == "review" or $i.kind == "triage") and
+            ($s.maxBudgetUsd | type == "number" and . > 0) and
+            ($s.dryRun | type == "boolean") and ($s.abEnabled | type == "boolean")' > /dev/null
+          repo="$(jq -r '.repoFullName | ascii_downcase | gsub("/"; "~")' <<< "$ITEM")"
+          printf 'pr_key=%s~%s\n' "$repo" "$(jq -r '.prNumber' <<< "$ITEM")" >> "$GITHUB_OUTPUT"
+
+      - name: Check public target visibility
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 "$GITHUB_API_URL/repos/$TARGET_REPO" |
+            jq -e --arg repo "$TARGET_REPO" '
+              .private == false and .visibility == "public" and
+              (.full_name | ascii_downcase) == ($repo | ascii_downcase)' > /dev/null
+
+      - name: Restore PR state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .civireview-pr
+          key: civireview-pr-v1-${{ steps.validate.outputs.pr_key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            civireview-pr-v1-${{ steps.validate.outputs.pr_key }}-
+
+      - name: Prepare PR state
+        run: bun scripts/watch-worker-state.ts prepare
+
+      - name: Check out CiviKitchen
+        if: env.WORK_KIND == 'review'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: civico-de/civikitchen
+          ref: ${{ vars.CIVIKITCHEN_REF || 'v1' }}
+          path: .civikitchen-tool
+          persist-credentials: false
+
+      - name: Clone public review target
+        if: env.WORK_KIND == 'review'
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: git clone --filter=blob:none "https://github.com/${TARGET_REPO}.git" .target-core
+
+      - name: Process reserved mention
+        id: work
+        env:
+          GITHUB_TOKEN: ${{ secrets.CIVIREVIEW_GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+          CIVICRM_JENKINS_USER: ${{ secrets.CIVICRM_JENKINS_USER }}
+          CIVICRM_JENKINS_TOKEN: ${{ secrets.CIVICRM_JENKINS_TOKEN }}
+          CIVICRM_MCP_URL: ''
+          CIVICRM_MCP_TOKEN: ''
+          CIVICRM_KNOWLEDGE_MCP_TOKEN: ''
+          CIVICRM_MCP_GUEST_TOKEN: ${{ secrets.CIVICRM_MCP_GUEST_TOKEN }}
+          CIVIKITCHEN_PATH: ${{ github.workspace }}/.civikitchen-tool
+          WATCH_MODE: ${{ vars.CIVIREVIEW_WATCH_MODE || 'notifications' }}
+          TRIGGER_STR: ${{ vars.CIVIREVIEW_TRIGGER || '@civireview' }}
+          ALLOW_ORGS: ${{ vars.CIVIREVIEW_ALLOW_ORGS || 'civicrm' }}
+          ALLOW_ASSOCIATIONS: ${{ vars.CIVIREVIEW_ALLOW_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR,CONTRIBUTOR' }}
+          ALLOW_USERS: ${{ vars.CIVIREVIEW_ALLOW_USERS || '' }}
+          BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN || 'civireview' }}
+          WAIT_FOR_CI: ${{ vars.CIVIREVIEW_WAIT_FOR_CI || 'true' }}
+          PRESET: ${{ fromJSON(inputs.settings).preset }}
+          EFFORT: ${{ fromJSON(inputs.settings).effort }}
+          DEPTH: ${{ fromJSON(inputs.settings).depth }}
+          AB_ENABLED: ${{ fromJSON(inputs.settings).abEnabled }}
+          MAX_BUDGET_USD: ${{ fromJSON(inputs.settings).maxBudgetUsd }}
+          MAX_AGE_MINUTES: ${{ fromJSON(inputs.settings).maxAgeMinutes }}
+        run: |
+          set -euo pipefail
+          ARGS=(watch --work-item "$ITEM" --once --lock-models --mode "$WATCH_MODE"
+            --repos "$WATCH_REPOS" --trigger "$TRIGGER_STR" --allow-orgs "$ALLOW_ORGS"
+            --preset "$PRESET" --effort "$EFFORT" --depth "$DEPTH" --max-budget-usd "$MAX_BUDGET_USD"
+            --max-age-minutes "$MAX_AGE_MINUTES" --state "$PWD/$STATE_PATH" --out "$PWD/review-out")
+          if [[ "$WORK_KIND" == review ]]; then ARGS+=(--cwd "$PWD/.target-core"); fi
+          if [[ "$WAIT_FOR_CI" == true ]]; then ARGS+=(--wait-for-ci); fi
+          if [[ -n "$BOT_LOGIN" ]]; then ARGS+=(--bot-login "$BOT_LOGIN"); fi
+          if [[ -n "$ALLOW_ASSOCIATIONS" ]]; then ARGS+=(--allow-associations "$ALLOW_ASSOCIATIONS"); fi
+          if [[ -n "$ALLOW_USERS" ]]; then ARGS+=(--allow "$ALLOW_USERS"); fi
+          if [[ "$AB_ENABLED" == true ]]; then ARGS+=(--ab); else ARGS+=(--no-ab); fi
+          if [[ "$DRY_RUN" == true ]]; then ARGS+=(--dry-run); fi
+          bun run bin/civireview.ts "${ARGS[@]}" > "$RESULT_PATH"
+
+      - name: Write worker receipt
+        id: receipt
+        if: always() && (steps.work.outcome == 'success' || steps.work.outcome == 'failure')
+        run: bun scripts/watch-worker-state.ts receipt
+
+      - name: Save PR state
+        if: always() && (steps.work.outcome == 'success' || steps.work.outcome == 'failure') && env.DRY_RUN != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .civireview-pr
+          key: civireview-pr-v1-${{ steps.validate.outputs.pr_key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload worker receipt
+        if: always() && steps.receipt.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: watch-receipt-${{ inputs.work_id }}
+          path: receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload saved reviews
+        if: always() && env.WORK_KIND == 'review'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: civireview-reviews-${{ github.run_id }}-${{ github.run_attempt }}
+          path: review-out/
+          retention-days: 90
+          if-no-files-found: ignore

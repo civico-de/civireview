@@ -65,7 +65,7 @@ export interface PrCommentsCacheEntry {
   reviewComments: WatcherCommentItem[];
 }
 
-export async function collectMatchingCommentsForPr(params: {
+interface MatchCommentsOptions {
   octokit: WatcherOctokit;
   repoFullName: string;
   owner: string;
@@ -79,23 +79,12 @@ export async function collectMatchingCommentsForPr(params: {
   orgMembershipCache?: Map<string, boolean>;
   prCommentsCache?: Map<string, PrCommentsCacheEntry>;
   threadId?: string;
-}): Promise<WatcherMention[]> {
-  const {
-    octokit,
-    repoFullName,
-    owner,
-    repo,
-    prNumber,
-    trigger,
-    policy,
-    maxCommentAgeMinutes,
-    nowMs = Date.now(),
-    seenKeys,
-    orgMembershipCache,
-    prCommentsCache,
-    threadId,
-  } = params;
+}
 
+export async function collectMatchingCommentsForPr(
+  params: MatchCommentsOptions,
+): Promise<WatcherMention[]> {
+  const { octokit, repoFullName, owner, repo, prNumber, prCommentsCache } = params;
   const prCacheKey = `${repoFullName.toLowerCase()}#${prNumber}`;
   let cached = prCommentsCache?.get(prCacheKey);
   if (!cached) {
@@ -118,64 +107,84 @@ export async function collectMatchingCommentsForPr(params: {
     })),
   ];
 
+  const mentions: WatcherMention[] = [];
+  for (const comment of combined) {
+    const mention = await matchWatcherComment(params, comment);
+    if (mention) mentions.push(mention);
+  }
+  return mentions;
+}
+
+export async function matchWatcherComment(
+  options: MatchCommentsOptions,
+  c: WatcherCommentItem & { kind: WatcherMention['commentKind'] },
+): Promise<WatcherMention | undefined> {
+  const {
+    octokit,
+    owner,
+    repo,
+    repoFullName,
+    prNumber,
+    trigger,
+    policy,
+    seenKeys,
+    orgMembershipCache,
+    maxCommentAgeMinutes,
+    nowMs = Date.now(),
+    threadId,
+  } = options;
   const ageCutoffMs =
     maxCommentAgeMinutes !== undefined ? nowMs - maxCommentAgeMinutes * 60_000 : undefined;
+  const key = makeCommentKey(repoFullName, c.id);
+  if (seenKeys.has(key)) return;
 
-  const mentions: WatcherMention[] = [];
-  for (const c of combined) {
-    const key = makeCommentKey(repoFullName, c.id);
-    if (seenKeys.has(key)) continue;
+  const body = c.body ?? '';
+  // Never trigger on civireview's own comments/reviews
+  if (body.includes('<!-- civireview:')) return;
 
-    const body = c.body ?? '';
-    // Never trigger on civireview's own comments/reviews
-    if (body.includes('<!-- civireview:')) continue;
-
-    if (ageCutoffMs !== undefined && c.created_at) {
-      const createdMs = Date.parse(c.created_at);
-      if (Number.isFinite(createdMs) && createdMs < ageCutoffMs) {
-        continue;
-      }
+  if (ageCutoffMs !== undefined && c.created_at) {
+    const createdMs = Date.parse(c.created_at);
+    if (Number.isFinite(createdMs) && createdMs < ageCutoffMs) {
+      return;
     }
-
-    let parsed;
-    try {
-      parsed = parseMentionCommand(body, trigger);
-    } catch {
-      // Invalid command flags in comment; skip cleanly
-      continue;
-    }
-    if (!parsed.triggered) continue;
-
-    const author = c.user?.login ?? '';
-    const authorized = await isAuthorAuthorized({
-      author,
-      authorType: c.user?.type,
-      authorAssociation: c.author_association,
-      repoOwner: owner,
-      policy,
-      octokit,
-      orgMembershipCache,
-    });
-    if (!authorized) continue;
-
-    mentions.push({
-      repoFullName,
-      owner,
-      repo,
-      prNumber,
-      commentId: c.id,
-      commentKind: c.kind,
-      author,
-      authorAssociation: c.author_association,
-      createdAt: c.created_at,
-      body,
-      flags: parsed.flags,
-      question: parsed.question,
-      threadId,
-    });
   }
 
-  return mentions;
+  let parsed;
+  try {
+    parsed = parseMentionCommand(body, trigger);
+  } catch {
+    // Invalid command flags in comment; skip cleanly
+    return;
+  }
+  if (!parsed.triggered) return;
+
+  const author = c.user?.login ?? '';
+  const authorized = await isAuthorAuthorized({
+    author,
+    authorType: c.user?.type,
+    authorAssociation: c.author_association,
+    repoOwner: owner,
+    policy,
+    octokit,
+    orgMembershipCache,
+  });
+  if (!authorized) return;
+
+  return {
+    repoFullName,
+    owner,
+    repo,
+    prNumber,
+    commentId: c.id,
+    commentKind: c.kind,
+    author,
+    authorAssociation: c.author_association,
+    createdAt: c.created_at,
+    body,
+    flags: parsed.flags,
+    question: parsed.question,
+    threadId,
+  };
 }
 
 export interface PollSearchOptions {

@@ -32,6 +32,7 @@ import {
   type RerenderOctokit,
 } from '../src/github/rerender.ts';
 import { runWatcher } from '../src/github/watcher.ts';
+import { parseWorkItem, summarizeWatchPass } from '../src/github/watch-work.ts';
 
 const HELP_TEXT = `civireview — CiviCRM-native multi-model AI PR reviewer
 
@@ -102,10 +103,13 @@ Watch Options:
   --max-daily-usd <USD>                Rolling UTC-day estimated USD cap (defers excess mentions)
   --max-age-minutes <N>                Ignore comments older than N minutes (cold-start safeguard)
   --lock-models                        Ignore --preset/--model/--verifier overrides from PR comments
-  --wait-for-ci                        Defer full PR reviews while CI/Jenkins statuses are pending
-  --wait-for-ci-max-minutes <n>        Max minutes to wait for pending CI before reviewing anyway (default: 90)
+  --ci-only                            Handle failed CI and defer reviews to another watcher pass
+  --wait-for-ci                        Require green CI before full reviews and triage failed checks
   --state <path>                       Path to persistent seen/budget state file
   --out <dir>                          Save each finished review of a public repo as <dir>/<owner>-<repo>-<pr>-<comment>/review.json
+  --plan-work                          Discover ready work items and persist the mention queue
+  --work-item <json>                   Revalidate and process one planned item
+  --max-budget-usd <number>            Cap a worker review at stage boundaries
   --check-only                         Poll for pending mentions and print JSON without reviewing
   --include-closed                     Include closed/merged PRs in search mode (default)
   --open-only                          Only scan open PRs in search mode
@@ -369,9 +373,12 @@ async function main(): Promise<void> {
       'max-daily-usd': { type: 'string' },
       'max-age-minutes': { type: 'string' },
       'lock-models': { type: 'boolean', default: false },
+      'ci-only': { type: 'boolean', default: false },
       'wait-for-ci': { type: 'boolean', default: false },
-      'wait-for-ci-max-minutes': { type: 'string' },
       state: { type: 'string' },
+      'plan-work': { type: 'boolean', default: false },
+      'work-item': { type: 'string' },
+      'max-budget-usd': { type: 'string' },
       'check-only': { type: 'boolean', default: false },
       'include-closed': { type: 'boolean', default: false },
       'open-only': { type: 'boolean', default: false },
@@ -927,6 +934,14 @@ async function main(): Promise<void> {
 
     const includeClosedPrs = !values['open-only'];
     const checkOnly = Boolean(values['check-only']);
+    const planWork = Boolean(values['plan-work']);
+    const workItem =
+      values['work-item'] === undefined ? undefined : parseWorkItem(values['work-item']);
+    if ([checkOnly, planWork, Boolean(workItem)].filter(Boolean).length > 1)
+      throw new Error('Choose a single watcher mode');
+    const budget = parseOptionalPositiveNumber(values['max-budget-usd'], '--max-budget-usd', false);
+    if (budget !== undefined)
+      config.review.maxBudgetUsd = Math.min(config.review.maxBudgetUsd ?? budget, budget);
 
     const passResult = await runWatcher({
       mode,
@@ -940,16 +955,13 @@ async function main(): Promise<void> {
       maxCommentAgeMinutes,
       lockModels: values['lock-models'] ? true : config.watch?.lockModels,
       waitForCi: values['wait-for-ci'] ? true : config.watch?.waitForCi,
-      waitForCiMaxMinutes:
-        parseOptionalPositiveNumber(
-          values['wait-for-ci-max-minutes'],
-          '--wait-for-ci-max-minutes',
-          true,
-        ) ?? config.watch?.waitForCiMaxMinutes,
       trigger: values.trigger ?? config.trigger,
       intervalSec,
+      ciOnly: values['ci-only'],
       once: values.once || checkOnly,
       checkOnly,
+      planWork,
+      workItem,
       statePath: values.state ? resolve(values.state) : config.watch?.statePath,
       outDir: values.out ? resolve(values.out) : undefined,
       config,
@@ -961,28 +973,8 @@ async function main(): Promise<void> {
       },
     });
 
-    if (checkOnly && passResult) {
-      console.log(
-        JSON.stringify(
-          {
-            pendingCount: passResult.pending.length,
-            throttledCount: passResult.throttled.length,
-            skippedDuplicateCount: passResult.skippedDuplicate.length,
-            waitingForCiCount: passResult.waitingForCi.length,
-            ...(passResult.notifications ? { notifications: passResult.notifications } : {}),
-            pending: passResult.pending.map((m) => ({
-              repo: m.repoFullName,
-              prNumber: m.prNumber,
-              commentId: m.commentId,
-              commentKind: m.commentKind,
-              author: m.author,
-              authorAssociation: m.authorAssociation,
-            })),
-          },
-          null,
-          2,
-        ),
-      );
+    if ((checkOnly || planWork || workItem) && passResult) {
+      console.log(JSON.stringify(summarizeWatchPass(passResult), null, 2));
     }
     if (passResult && passResult.failed.length > 0) {
       throw new Error(`${passResult.failed.length} mention(s) failed; see warnings above.`);

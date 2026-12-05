@@ -13,10 +13,12 @@ export interface FetchJenkinsStatusOptions {
   jenkinsUser?: string;
   jenkinsToken?: string;
   timeoutMs?: number;
+  onRetryAvailable?: (submit: () => Promise<void>) => void;
 }
 
 const JENKINS_BASE = 'https://test.civicrm.org';
-const DUDERINO_BATCH_RE = /https?:\/\/test\.civicrm\.org\/duderino\/batch\/[A-Za-z0-9._-]+\/\d+/i;
+const DUDERINO_BATCH_RE =
+  /^https:\/\/test\.civicrm\.org\/duderino\/batch\/[A-Za-z0-9._-]+\/\d+(?=[/?#]|$)/i;
 
 function normalizeCiState(rawState: string): CiCheckItem['state'] {
   const s = rawState.toLowerCase();
@@ -85,6 +87,108 @@ export function parseDuderinoFailedTasks(html: string): DuderinoFailedTask[] {
   return tasks;
 }
 
+// A fresh runner can lose its local reservation. Duderino keeps the task's attempts.
+async function hasSingleBuild(
+  action: URL,
+  task: DuderinoFailedTask,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+) {
+  const details = new URL(action.pathname.replace(/\/retry$/, ''), action.origin);
+  const response = await fetchFn(details, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) return false;
+  const attempts: string[] = [];
+  let title = '';
+  await new HTMLRewriter()
+    .on('.panel-title a', {
+      element(a) {
+        title = '';
+        a.onEndTag(() => {
+          if (/^Jenkins (Build|Queue)\b/.test(title.trim())) attempts.push(title.trim());
+        });
+      },
+      text(chunk) {
+        title += chunk.text;
+      },
+    })
+    .transform(response)
+    .text();
+  return attempts.length === 1 && attempts[0] === `Jenkins Build (${task.job} #${task.build})`;
+}
+
+// Keep signed actions in this request's closure, outside the evidence sent to the model.
+async function readTaskRetries(
+  html: string,
+  batch: string,
+  tasks: DuderinoFailedTask[],
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+) {
+  if (
+    !/^https:\/\/test\.civicrm\.org\/duderino\/batch\/CiviCRM-PR\/\d+$/.test(batch) ||
+    !tasks.length
+  )
+    return;
+  const actions = new Map<string, URL>();
+  let rows = 0;
+  let rowActions = 0;
+  let valid = true;
+  await new HTMLRewriter()
+    .on('tbody > tr', {
+      element(row) {
+        rows++;
+        rowActions = 0;
+        row.onEndTag(() => {
+          if (rowActions !== 1) valid = false;
+        });
+      },
+    })
+    .on('tbody > tr td a[hx-post]', {
+      element(a) {
+        const url = URL.parse(a.getAttribute('hx-post') ?? '', batch);
+        if (!url || url.origin !== JENKINS_BASE || url.username || url.password || url.hash) return;
+        const task = url.pathname.match(/^(.+)\/(\d+)\/retry$/);
+        if (!task || url.origin + task[1] !== batch || !url.searchParams.get('jwt')) return;
+        actions.set(url.pathname, url);
+        rowActions++;
+      },
+    })
+    .transform(new Response(html))
+    .text();
+  if (!valid || rows !== tasks.length || actions.size !== tasks.length) return;
+  return async () => {
+    const results = await Promise.all(
+      Array.from(actions.values(), async (url, index) => {
+        try {
+          if (!(await hasSingleBuild(url, tasks[index]!, fetchFn, timeoutMs))) return 'unconfirmed';
+          const response = await fetchFn(url, {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          if (response.ok && (await response.text()).trim() === 'OK') return 'queued';
+          if ([400, 401, 403, 404, 422, 429].includes(response.status)) return 'refused';
+        } catch {
+          // Fetch errors can include the signed URL.
+        }
+        return 'unconfirmed';
+      }),
+    );
+    const queued = results.filter((result) => result === 'queued').length;
+    if (queued !== results.length) {
+      throw Object.assign(
+        new Error(`Duderino confirmed ${queued} of ${results.length} task retries`),
+        {
+          definitelyRefused: results.every((result) => result === 'refused'),
+        },
+      );
+    }
+  };
+}
+
 /**
  * Extracts offending file paths from Duderino's public `CiviCRM-Style/<build>/bad-style` page.
  */
@@ -108,6 +212,7 @@ export function parseBadStyleFiles(html: string): string[] {
 interface ExtractedJenkinsCase {
   label: string;
   traceSnippet?: string;
+  traceComplete: boolean;
 }
 
 function extractJenkinsFailedCasesFromJson(data: unknown): ExtractedJenkinsCase[] {
@@ -141,11 +246,14 @@ function extractJenkinsFailedCasesFromJson(data: unknown): ExtractedJenkinsCase[
         const traceLines = rawTrace
           .split(/\r?\n/)
           .map((l) => l.trim())
-          .filter((l) => l.length > 0 && l !== label)
-          .slice(0, 5);
+          .filter((l) => l.length > 0 && l !== label);
         const traceSnippet =
-          traceLines.length > 0 ? traceLines.join(' | ').slice(0, 320) : undefined;
-        failed.push({ label, traceSnippet });
+          traceLines.length > 0 ? traceLines.slice(0, 5).join(' | ').slice(0, 320) : undefined;
+        failed.push({
+          label,
+          traceSnippet,
+          traceComplete: traceSnippet === traceLines.join(' | '),
+        });
         if (failed.length >= 25) return failed;
       }
     }
@@ -194,21 +302,37 @@ export async function fetchJenkinsStatus(
     checks.push(item);
   }
 
-  const failingJenkinsJobs: Array<{ job: string; build: string; jobUrl: string; header: string }> =
-    [];
+  const failingJenkinsJobs: Array<{
+    job: string;
+    build: string;
+    jobUrl: string;
+    header: string;
+    expectedFailures?: number;
+  }> = [];
+  let failureEvidenceComplete = true;
 
   // 1. Fetch public Duderino failed tasks page (`<batchUrl>/tasks?filter=failed`)
   if (jenkinsBatchUrl) {
     try {
       const resp = await fetchFn(`${jenkinsBatchUrl}/tasks?filter=failed`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
         headers: { Accept: 'text/html' },
       });
       if (resp.ok) {
         const html = await resp.text();
-        const tasks = parseDuderinoFailedTasks(html).slice(0, 6);
-        for (const task of tasks) {
+        const tasks = parseDuderinoFailedTasks(html);
+        const dataRows = html.match(/<tr\b[^>]*>\s*<td\b/gi)?.length ?? 0;
+        if (!tasks.length || tasks.length !== dataRows || tasks.length > 6) {
+          failureEvidenceComplete = false;
+        }
+        if (options.onRetryAvailable && failureEvidenceComplete) {
+          const submit = await readTaskRetries(html, jenkinsBatchUrl, tasks, fetchFn, timeoutMs);
+          if (submit) options.onRetryAvailable(submit);
+        }
+        for (const task of tasks.slice(0, 6)) {
           const header = `${task.job} #${task.build}${task.cells ? ` (${task.cells})` : ''}${task.results ? ` — ${task.results}` : ''}`;
+          const failedCount = task.results.match(/\b([1-9]\d*)\s+failed/i)?.[1];
           if (task.job === 'CiviCRM-Style') {
             try {
               const styleResp = await fetchFn(
@@ -216,7 +340,11 @@ export async function fetchJenkinsStatus(
                 { signal: AbortSignal.timeout(timeoutMs), headers: { Accept: 'text/html' } },
               );
               if (styleResp.ok) {
-                const badFiles = parseBadStyleFiles(await styleResp.text());
+                const styleHtml = await styleResp.text();
+                const badFiles = parseBadStyleFiles(styleHtml);
+                if (!badFiles.length || badFiles.length >= 30 || !styleHtml.includes('</ul>')) {
+                  failureEvidenceComplete = false;
+                }
                 if (badFiles.length > 0) {
                   jenkinsFailureDetails.push(`${header}: bad style in ${badFiles.join(', ')}`);
                   for (const f of badFiles) {
@@ -226,15 +354,20 @@ export async function fetchJenkinsStatus(
                 } else {
                   jenkinsFailureDetails.push(header);
                 }
+              } else {
+                failureEvidenceComplete = false;
+                jenkinsFailureDetails.push(header);
               }
             } catch {
+              failureEvidenceComplete = false;
               jenkinsFailureDetails.push(header);
             }
-          } else if (/[1-9]\d*\s+failed/i.test(task.results)) {
+          } else if (failedCount) {
             failingJenkinsJobs.push({
               job: task.job,
               build: task.build,
-              jobUrl: task.jobUrl,
+              jobUrl: `${JENKINS_BASE}/job/${task.job}/${task.build}`,
+              expectedFailures: Number(failedCount),
               header,
             });
             if (!authHeader) {
@@ -243,21 +376,33 @@ export async function fetchJenkinsStatus(
               );
             }
           } else {
+            // Duderino can report an executor failure before JUnit starts.
+            if (
+              !/agent (?:went offline|disconnected)|lost (?:connection to (?:the )?)?(?:agent|executor)/i.test(
+                task.results,
+              )
+            ) {
+              failureEvidenceComplete = false;
+            }
             jenkinsFailureDetails.push(`${header} (no JUnit test report — see console)`);
           }
         }
+      } else {
+        failureEvidenceComplete = false;
       }
     } catch {
-      // Degrade gracefully when test.civicrm.org is unreachable
+      failureEvidenceComplete = false;
     }
   }
 
   // Also include any direct `/job/<name>/<build>` failing commit status URLs
   for (const c of checks) {
-    if ((c.state !== 'failure' && c.state !== 'error') || !c.targetUrl) continue;
-    const directMatch = c.targetUrl.match(
-      /(https?:\/\/test\.civicrm\.org\/job\/([A-Za-z0-9._-]+)\/(\d+))/i,
+    if (c.state !== 'failure' && c.state !== 'error') continue;
+    if (jenkinsBatchUrl && c.targetUrl?.match(DUDERINO_BATCH_RE)?.[0] === jenkinsBatchUrl) continue;
+    const directMatch = c.targetUrl?.match(
+      /^(https:\/\/test\.civicrm\.org\/job\/([A-Za-z0-9._-]+)\/(\d+))(?=[/?#]|$)/i,
     );
+    if (!directMatch) failureEvidenceComplete = false;
     if (
       directMatch?.[1] &&
       directMatch[2] &&
@@ -274,6 +419,9 @@ export async function fetchJenkinsStatus(
   }
 
   // 2. If Jenkins credentials are available, fetch exact failed test names + stack traces
+  if ((!authHeader && failingJenkinsJobs.length > 0) || failingJenkinsJobs.length > 5) {
+    failureEvidenceComplete = false;
+  }
   if (authHeader && failingJenkinsJobs.length > 0) {
     const reportTree =
       'failCount,passCount,skipCount,suites[cases[className,name,status,errorStackTrace,errorDetails]]';
@@ -282,6 +430,7 @@ export async function fetchJenkinsStatus(
         const cleanUrl = target.jobUrl.replace(/\/+$/, '');
         const reportUrl = `${cleanUrl}/testReport/api/json?tree=${reportTree}`;
         const resp = await fetchFn(reportUrl, {
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
           headers: {
             Authorization: authHeader,
@@ -291,6 +440,15 @@ export async function fetchJenkinsStatus(
         if (resp.ok) {
           const json = await resp.json();
           const cases = extractJenkinsFailedCasesFromJson(json);
+          if (
+            !cases.length ||
+            cases.length !== json.failCount ||
+            cases.length > 8 ||
+            (target.expectedFailures !== undefined && cases.length !== target.expectedFailures) ||
+            cases.some((c) => !c.traceComplete)
+          ) {
+            failureEvidenceComplete = false;
+          }
           if (cases.length > 0) {
             const caseSummaries = cases
               .slice(0, 8)
@@ -305,9 +463,11 @@ export async function fetchJenkinsStatus(
             jenkinsFailureDetails.push(target.header);
           }
         } else {
+          failureEvidenceComplete = false;
           jenkinsFailureDetails.push(`${target.header} (Jenkins API HTTP ${resp.status})`);
         }
       } catch {
+        failureEvidenceComplete = false;
         jenkinsFailureDetails.push(target.header);
       }
     }
@@ -337,6 +497,7 @@ export async function fetchJenkinsStatus(
     overallState,
     checks,
     jenkinsBatchUrl,
+    ...(failedCount ? { failureEvidenceComplete } : {}),
     jenkinsFailedTests,
     ...(jenkinsFailureDetails.length > 0 ? { jenkinsFailureDetails } : {}),
     summary,

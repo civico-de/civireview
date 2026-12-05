@@ -143,6 +143,14 @@ request: a read there means the stage reused the cached prefix of the stage befo
 
 ## Mention watcher
 
+The core watcher waits for the `CiviCRM-PR` status and completed GitHub checks.
+For a failed run it compares the failing checks and available test reports with the PR diff.
+For a likely intermittent core failure with complete evidence, the watcher uses
+the signed Retry action on each failed Duderino task, once per PR head.
+Otherwise it posts a short assessment. The full review waits for green CI.
+Set the Actions secrets `CIVICRM_JENKINS_USER` and `CIVICRM_JENKINS_TOKEN` to a
+Jenkins username and personal API token with read access to the test jobs and reports.
+
 For a repository where you cannot install a workflow (an upstream project), `civireview
 watch` polls for `@civireview` mentions and runs the pipeline for each.
 
@@ -164,8 +172,7 @@ bun run bin/civireview.ts watch \
 | `--max-per-hour`, `--max-daily-usd` | budget; mentions beyond it are deferred, not dropped |
 | `--max-age-minutes` | ignore older mentions, so a first start does not replay history |
 | `--lock-models` | ignore model and preset flags from comments |
-| `--wait-for-ci` | defer a review while the PR's CI is still running |
-| `--wait-for-ci-max-minutes` | review anyway after this many minutes of pending CI (default 90) |
+| `--wait-for-ci` | require green CI on the PR head, including for `--full` |
 | `--open-only` | in `search` mode leave out closed and merged PRs; they are included by default |
 | `--trigger` | the mention to react to (default `@civireview`) |
 | `--bot-login` | the login the reviews are posted as; only its comments count as review markers |
@@ -187,13 +194,13 @@ bot leaves one short comment on the PR saying that no review follows and why. A 
 whose own test file stops PHPUnit on base and head alike is caught by the same rule;
 look at the run and mention civireview again once the harness or the PR is fixed.
 
-Limits of the watcher:
+Limits of a standalone watcher process:
 
 - `--max-daily-usd` is checked before a review starts, so the day can end above it by
   the cost of the last review. `review.maxBudgetUsd` limits that amount to its own
   value plus one model call.
-- One watcher per state file. Two processes on the same file review a mention twice and
-  overwrite each other's budget records; the workflow uses a concurrency group for this.
+- Use one local watcher per state file. The Actions poll owns the shared queue and
+  reservations. Each PR worker has its own state and concurrency group.
 - A poll reads the 30 most recently updated PRs that mention the trigger (`search`) or
   50 notifications (`notifications`), and the first 500 comments of each kind per PR.
   A mention beyond these is not seen. GitHub's search index can miss a pull request for
@@ -225,15 +232,27 @@ comments. It finds the posted review by head SHA and trigger comment and the inl
 comments by path, line and side, and stops before writing anything when one of them
 does not match. A review collapsed under a later one is left alone. The update needs
 the token of the account that posted the review, so for the watcher's reviews run
-[`.github/workflows/rerender.yml`](../.github/workflows/rerender.yml) with the watcher
+[`.github/workflows/rerender.yml`](../.github/workflows/rerender.yml) with the PR worker
 run's id and the directory name; it prints the new body unless `apply` is ticked.
 
-[`.github/workflows/watch-core.yml`](../.github/workflows/watch-core.yml) runs the
-watcher on a schedule. It uploads the saved reviews of a run as the workflow artifact
-`civireview-reviews-<run id>-<attempt>`, kept for 90 days. It does nothing until the repository variable
-`CIVIREVIEW_WATCH_ENABLED` is `true`; the token of the bot account goes into the secret
-`CIVIREVIEW_GITHUB_TOKEN`. The other variables and their defaults are at the top of the
-workflow's steps. [`scripts/external-cron-trigger.sh`](../scripts/external-cron-trigger.sh)
+The scheduled [poll](../.github/workflows/watch-core.yml) starts when the repository
+variable `CIVIREVIEW_WATCH_ENABLED` is `true`. It discovers mentions, checks CI
+and reserves an hourly slot and a share of the daily budget before dispatch.
+Pending CI stays on the queue until the next poll. Set `CIVIREVIEW_GITHUB_TOKEN`
+to the bot account's token. The poll uses the workflow's built-in token to
+dispatch workers in the same repository.
+
+A [PR worker](../.github/workflows/watch-pr.yml) handles one mention and rechecks
+its CI phase. Workers for different PRs can run concurrently. A full review
+uploads `civireview-reviews-<worker run id>-<attempt>` for 90 days. The next
+poll reconciles worker receipts with its shared budget. `CIVIREVIEW_REVIEW_BUDGET_USD`
+defaults to 2 USD per review. Each triage reserves up to 0.10 USD. A model call
+can finish above its estimate. If a completed worker has no receipt, the poll
+counts the reservation against the budget. A manual
+preview uses the same budget because it runs the models. Trigger previews and live
+polls through the poll workflow on the default branch.
+
+[`scripts/external-cron-trigger.sh`](../scripts/external-cron-trigger.sh)
 dispatches the workflow from an external scheduler for faster pickup: every minute it
 reads the repository's newest comments and starts the workflow when one on a pull request
 carries the trigger. Its configuration is described at the top of the script.

@@ -94,6 +94,7 @@ describe('Jenkins / Duderino CI evidence & flaky-CI reconciliation', () => {
     });
 
     expect(ci.overallState).toBe('failure');
+    expect(ci.failureEvidenceComplete).toBe(false);
     expect(ci.jenkinsBatchUrl).toBe('https://test.civicrm.org/duderino/batch/CiviCRM-PR/20894421');
     expect(ci.jenkinsFailedTests).toContain('E2E_Core_SeleniumFlakeTest::testSlowModalTimeout');
     expect(ci.jenkinsFailedTests).toContain('CiviCRM-Style:CRM/Contact/BAO/Contact.php');
@@ -101,6 +102,93 @@ describe('Jenkins / Duderino CI evidence & flaky-CI reconciliation', () => {
       true,
     );
     expect(requestedUrls.some((u) => u.includes('/testReport/api/json'))).toBe(true);
+  });
+
+  test('complete evidence requires all failed cases, full traces and every failed status', async () => {
+    const direct = {
+      context: 'PR',
+      state: 'failure',
+      targetUrl: 'https://test.civicrm.org/job/CiviCRM-Test/123',
+    };
+    const failed = {
+      className: 'ExampleTest',
+      name: 'testRunner',
+      status: 'FAILED',
+      errorDetails: 'Lost connection to agent',
+    };
+    for (const [cases, failCount, status, expected] of [
+      [[failed], 1, 200, true],
+      [[failed], 2, 200, false],
+      [[{ ...failed, errorDetails: 'x'.repeat(321) }], 1, 200, false],
+      [[failed], 1, 403, false],
+      [Array.from({ length: 9 }, (_, i) => ({ ...failed, name: String(i) })), 9, 200, false],
+    ] as const) {
+      const ci = await fetchJenkinsStatus({
+        statuses: [direct],
+        jenkinsUser: 'fixture',
+        jenkinsToken: 'fixture',
+        fetchImpl: (async (url, init) => {
+          expect(String(url)).toStartWith(
+            'https://test.civicrm.org/job/CiviCRM-Test/123/testReport/',
+          );
+          expect(init?.redirect).toBe('error');
+          return Response.json({ failCount, suites: [{ cases }] }, { status });
+        }) as typeof fetch,
+      });
+      expect(ci.failureEvidenceComplete).toBe(expected);
+    }
+    const ci = await fetchJenkinsStatus({
+      statuses: [direct, { context: 'Other', state: 'failure' }],
+      jenkinsUser: 'fixture',
+      jenkinsToken: 'fixture',
+      fetchImpl: (async () =>
+        Response.json({ failCount: 1, suites: [{ cases: [failed] }] })) as unknown as typeof fetch,
+    });
+    expect(ci.failureEvidenceComplete).toBe(false);
+  });
+
+  test('only an explicitly reported infrastructure failure accounts for a task without JUnit', async () => {
+    const row =
+      '<tr><td><a href="https://test.civicrm.org/job/CiviCRM-Test/123">Job</a></td><td><div>Agent disconnected</div></td><td><div role="group"></div></td></tr>';
+    for (const [html, expected] of [
+      [row, true],
+      [row.replace('Agent disconnected', 'Failed'), false],
+      [row + '<tr><td>Unknown task</td></tr>', false],
+      [row.repeat(7), false],
+    ] as const) {
+      const ci = await fetchJenkinsStatus({
+        statuses: [
+          {
+            context: 'PR',
+            state: 'failure',
+            targetUrl: 'https://test.civicrm.org/duderino/batch/CiviCRM-PR/1',
+          },
+        ],
+        fetchImpl: (async () => new Response(html)) as unknown as typeof fetch,
+      });
+      expect(ci.failureEvidenceComplete).toBe(expected);
+    }
+  });
+
+  test('an insecure direct job URL cannot receive credentials', async () => {
+    let calls = 0;
+    const ci = await fetchJenkinsStatus({
+      statuses: [
+        {
+          context: 'PR',
+          state: 'failure',
+          targetUrl: 'http://test.civicrm.org/job/CiviCRM-Test/1',
+        },
+      ],
+      jenkinsUser: 'fixture',
+      jenkinsToken: 'fixture',
+      fetchImpl: (async () => {
+        calls++;
+        return new Response();
+      }) as unknown as typeof fetch,
+    });
+    expect(calls).toBe(0);
+    expect(ci.failureEvidenceComplete).toBe(false);
   });
 
   test('reconcileMatrixForTriage downgrades likely-flaky CI to WARN and upgrades NFC passed-both to PASS', () => {
@@ -147,4 +235,87 @@ describe('Jenkins / Duderino CI evidence & flaky-CI reconciliation', () => {
     expect(score.score).toBe(4);
     expect(score.rationale).toContain('likely unrelated flake');
   });
+});
+
+test('uses only signed actions from the failed rows of the assessed batch', async () => {
+  const batch = 'https://test.civicrm.org/duderino/batch/CiviCRM-PR/100';
+  for (const variant of [
+    'valid',
+    'wrong batch',
+    'unsigned',
+    'external',
+    'duplicate',
+    'refused',
+    'partial',
+    'timeout',
+    'queued',
+    'already rebuilt',
+  ]) {
+    const posted: string[] = [];
+    let row = 0;
+    const html = SAMPLE_DUDERINO_FAILED_HTML.replaceAll(
+      '<div role="group" class="btn-group"></div>',
+      () => {
+        const id = variant === 'duplicate' ? 1 : ++row;
+        let url = batch + '/' + id + '/retry?jwt=private-action';
+        if (row === 2 && variant === 'wrong batch') url = url.replace('/100/', '/101/');
+        if (row === 2 && variant === 'unsigned') url = url.split('?')[0]!;
+        if (row === 2 && variant === 'external')
+          url = url.replace('test.civicrm.org', 'example.org');
+        return '<div role="group"><a href="#" hx-post="' + url + '">Retry</a></div>';
+      },
+    );
+    let retry: (() => Promise<void>) | undefined;
+    const report = await fetchJenkinsStatus({
+      statuses: [{ context: 'CiviCRM-PR', state: 'failure', targetUrl: batch }],
+      jenkinsUser: '',
+      jenkinsToken: '',
+      fetchImpl: (async (input, init) => {
+        if (init?.method === 'POST') {
+          posted.push(String(input));
+          expect(init.redirect).toBe('error');
+          expect(init.headers).toBeUndefined();
+          if (variant === 'timeout') throw new Error(String(input));
+          if (variant === 'refused' || (variant === 'partial' && posted.length === 2))
+            return new Response('', { status: 403 });
+          return new Response('OK');
+        }
+        if (/\/100\/[12]$/.test(String(input))) {
+          const label = String(input).endsWith('/1')
+            ? 'CiviCRM-Test #257689'
+            : 'CiviCRM-Style #99100';
+          const headings = [`Jenkins Build (${label})`];
+          if (variant === 'queued') headings.push('Jenkins Queue (#)');
+          if (variant === 'already rebuilt') headings.push('Jenkins Build (CiviCRM-Test #20000)');
+          return new Response(
+            headings
+              .map((title) => '<h2 class="panel-title"><a><span></span> ' + title + '</a></h2>')
+              .join(''),
+          );
+        }
+        return new Response(String(input).endsWith('filter=failed') ? html : SAMPLE_BAD_STYLE_HTML);
+      }) as typeof fetch,
+      onRetryAvailable: (submit) => {
+        retry = submit;
+      },
+    });
+    expect(JSON.stringify(report)).not.toContain('private-action');
+    expect(posted).toEqual([]);
+    if (variant === 'valid') {
+      expect(retry).toBeDefined();
+      await retry!();
+      expect(posted).toEqual([1, 2].map((id) => batch + '/' + id + '/retry?jwt=private-action'));
+    } else if (['refused', 'partial', 'timeout', 'queued', 'already rebuilt'].includes(variant)) {
+      expect(retry).toBeDefined();
+      expect(
+        await retry!().catch((err) => ({
+          message: err.message,
+          definitelyRefused: err.definitelyRefused,
+        })),
+      ).toEqual({
+        message: 'Duderino confirmed ' + (variant === 'partial' ? 1 : 0) + ' of 2 task retries',
+        definitelyRefused: variant === 'refused',
+      });
+    } else expect(retry).toBeUndefined();
+  }
 });

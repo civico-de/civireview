@@ -3,11 +3,9 @@
 #
 # Reads the newest comments of the watched repository from a cron and dispatches
 # civico-de/civireview's watch-core.yml when one of them carries the trigger. After
-# each such comment it re-dispatches every 5 minutes for RECHECK_MINUTES (default 90 =
-# the --wait-for-ci-max-minutes default), so that reviews deferred on pending CI are
-# retried once it finishes. watch-core deduplicates itself (seen.json), and a
-# pre-flight run with pending_count=0 exits after ~30s, so the follow-up dispatches
-# are cheap. After a gap of more than 10 minutes between two polls it dispatches once,
+# each mention it re-dispatches every five minutes for RECHECK_MINUTES (default 90).
+# After that it continues only while the last completed watcher reports waiting CI.
+# After a gap of more than ten minutes between two polls it dispatches once,
 # since comments of the gap may lie beyond the 100 it reads.
 #
 # Config (~/.config/civireview-dispatch.env, chmod 600):
@@ -106,7 +104,7 @@ for path in sys.argv[4:]:
     for it in items:
         if trigger not in (it.get("body") or "").lower():
             continue
-        # Only pull requests are reviewed, and the bot's own reviews quote the trigger.
+        # Only pull requests are reviewed, and reviews from the bot quote the trigger.
         if "/pull/" not in it.get("html_url", ""):
             continue
         if ((it.get("user") or {}).get("login") or "").lower() == bot:
@@ -125,6 +123,7 @@ echo "$NOW" > "$LAST_POLL_FILE"
 
 ACTIVE_UNTIL="$(cat "$ACTIVE_UNTIL_FILE" 2>/dev/null || echo 0)"
 should_dispatch=0
+check_queue=0
 if [ "$NEW" = "1" ]; then
   ACTIVE_UNTIL=$((NOW + RECHECK_MINUTES * 60))
   echo "$ACTIVE_UNTIL" > "$ACTIVE_UNTIL_FILE"
@@ -133,9 +132,11 @@ if [ "$NEW" = "1" ]; then
 elif [ $((NOW - LAST_POLL)) -gt 600 ]; then
   should_dispatch=1
   log "poll gap of $((NOW - LAST_POLL))s, dispatching once"
-elif [ "$NOW" -lt "$ACTIVE_UNTIL" ] && [ $(( (NOW / 60) % 5 )) -eq 0 ]; then
-  # wait-for-ci recheck slot: keep the workflow polling while CI may still run
+elif [ "$ACTIVE_UNTIL" -gt 0 ] && [ $(( (NOW / 60) % 5 )) -eq 0 ]; then
   should_dispatch=1
+  if [ "$NOW" -ge "$ACTIVE_UNTIL" ]; then
+    check_queue=1
+  fi
   log "wait-for-ci recheck slot"
 fi
 
@@ -168,6 +169,48 @@ PY
 if [ "$ACTIVE_RUN" = "1" ]; then
   log "workflow already queued or running, skipping dispatch"
   exit 0
+fi
+
+if [ "$check_queue" = "1" ]; then
+  # The scheduled workflow can be disabled. Inspect the dispatched watcher on this branch.
+  curl -fsSg --max-time 30 "${DISPATCH_HDR[@]}" --get \
+    --data-urlencode "branch=$WORKFLOW_REF" --data-urlencode "event=workflow_dispatch" \
+    --data-urlencode "per_page=1" -o "$STATE_DIR/latest.json" "$API/runs"
+  run_id="$(python3 - "$STATE_DIR/latest.json" "$((ACTIVE_UNTIL - RECHECK_MINUTES * 60))" <<'PYRUN'
+import datetime, json, sys
+with open(sys.argv[1]) as f:
+    runs = json.load(f)["workflow_runs"]
+if runs:
+    run = runs[0]
+    if run["status"] != "completed":
+        print("active")
+    elif run["conclusion"] == "success" and datetime.datetime.fromisoformat(
+        run["created_at"].replace("Z", "+00:00")
+    ).timestamp() >= int(sys.argv[2]):
+        print(int(run["id"]))
+PYRUN
+)"
+  if [ "$run_id" = "active" ]; then exit 0; fi
+  waiting=0
+  if [ -n "$run_id" ]; then
+    curl -fsSg --max-time 30 "${DISPATCH_HDR[@]}" -o "$STATE_DIR/jobs.json" \
+      "$GITHUB_API/repos/$WORKFLOW_REPO/actions/runs/$run_id/jobs?per_page=100"
+    waiting="$(python3 - "$STATE_DIR/jobs.json" <<'PYJOBS'
+import json, sys
+with open(sys.argv[1]) as f:
+    jobs = json.load(f)["jobs"]
+markers = [s["name"] for job in jobs if job["conclusion"] == "success"
+           for s in job.get("steps", []) if s["conclusion"] == "success"
+           and s["name"] in ("Waiting for CI", "CI queue drained")]
+print(int(markers == ["Waiting for CI"]))
+PYJOBS
+)"
+  fi
+  if [ "$waiting" = "0" ]; then
+    echo 0 > "$ACTIVE_UNTIL_FILE"
+    log "watcher has no confirmed waiting CI, ending rechecks"
+    exit 0
+  fi
 fi
 
 curl -fsSg --max-time 30 -o /dev/null -X POST "${DISPATCH_HDR[@]}" "$API/dispatches" \

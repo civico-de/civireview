@@ -7,7 +7,19 @@ import type { TokenUsageTotals } from '../engine/schemas.ts';
 import { resolveModels } from '../config/loader.ts';
 import type { AuthorAssociation, ResolvedCiviReviewConfig } from '../config/schema.ts';
 import { runReviewPipeline, runThreadReply } from '../engine/pipeline.ts';
-import { collectEvidence } from '../evidence/collector.ts';
+import { fetchJenkinsStatus } from '../evidence/jenkins.ts';
+import { rememberCiMention } from './ci-queue.ts';
+import {
+  discoverWork,
+  readyWorkItem,
+  workerOutcome,
+  type WatchWorkItem,
+  type WorkOutcome,
+} from './watch-work.ts';
+import { readHeadCi } from './ci-status.ts';
+import { ciCommentBody, fetchCiPatch, applyCiAction, ciMarker, hasCiMarker } from './ci-comment.ts';
+import { triageCiFailure } from './ci-triage.ts';
+import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
 import { REVIEW_FORMAT, type FormatReviewOptions } from './formatter.ts';
 import {
@@ -67,6 +79,10 @@ export {
 };
 
 export interface WatcherDeps {
+  readHeadCi?: typeof readHeadCi;
+  fetchCiPatch?: typeof fetchCiPatch;
+  fetchJenkinsStatus?: typeof fetchJenkinsStatus;
+  triageCiFailure?: typeof triageCiFailure;
   collectEvidence?: typeof collectEvidence;
   runReviewPipeline?: typeof runReviewPipeline;
   runThreadReply?: typeof runThreadReply;
@@ -87,14 +103,16 @@ export interface WatcherOptions {
   maxCommentAgeMinutes?: number;
   /** When true, ignore `--preset`, `--model`, and `--verifier` overrides from PR comments. */
   lockModels?: boolean;
-  /** When true, defer full PR reviews while CI/Jenkins commit statuses on head SHA are still pending. */
+  /** Require green CI on the PR head before running a full review. */
   waitForCi?: boolean;
-  /** Max minutes to wait for pending CI before reviewing anyway (default: 90). */
-  waitForCiMaxMinutes?: number;
   trigger?: string;
   intervalSec?: number;
   once?: boolean;
   checkOnly?: boolean;
+  planWork?: boolean;
+  workItem?: WatchWorkItem;
+  /** Poll CI and handle failures on a runner without the review checkout. */
+  ciOnly?: boolean;
   statePath?: string;
   /** Directory that receives one `review.json` per finished review of a public repository. */
   outDir?: string;
@@ -116,6 +134,10 @@ export interface WatcherPassResult {
   throttled: WatcherMention[];
   skippedDuplicate: WatcherMention[];
   waitingForCi: WatcherMention[];
+  reviewReadyCount: number;
+  hadQueuedCi: boolean;
+  work: WatchWorkItem[];
+  outcome?: WorkOutcome;
   failed: WatcherMention[];
   /** Set in `notifications` mode. */
   notifications?: NotificationPollSummary;
@@ -325,6 +347,8 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
 
   const state = loadSeenState(statePath);
   if (!state.recentRuns) state.recentRuns = [];
+  const runsBefore = state.recentRuns.length;
+  const work: WatchWorkItem[] = [];
   const seenKeys = new Set(state.seenCommentKeys);
   const orgMembershipCache = new Map<string, boolean>();
   const prCommentsCache = new Map<string, PrCommentsCacheEntry>();
@@ -334,46 +358,18 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   >();
   const prHeadShaCache = new Map<string, string | undefined>();
 
-  let pendingLastModified: string | undefined;
-  let notifications: NotificationPollSummary | undefined;
-  let mentions: WatcherMention[] = [];
-  if (options.mode === 'search') {
-    mentions = await pollSearchMentions({
-      octokit,
-      repos: options.repos,
-      trigger,
-      allowedAuthors,
-      allowedOrgs,
-      allowedAssociations,
-      allowAnyAuthor: options.allowAnyAuthor,
-      includeClosedPrs: options.includeClosedPrs,
-      maxCommentAgeMinutes,
-      nowMs,
-      seenKeys,
-      orgMembershipCache,
-      prCommentsCache,
-    });
-  } else {
-    const res = await pollNotificationMentions({
-      octokit,
-      repos: options.repos,
-      trigger,
-      allowedAuthors,
-      allowedOrgs,
-      allowedAssociations,
-      allowAnyAuthor: options.allowAnyAuthor,
-      maxCommentAgeMinutes,
-      nowMs,
-      seenKeys,
-      lastModified: state.lastModified,
-      orgMembershipCache,
-      prCommentsCache,
-    });
-    mentions = res.mentions;
-    pendingLastModified = res.lastModified;
-    notifications = res.summary;
-  }
-
+  const { mentions, pendingLastModified, notifications, hadQueuedCi } = await discoverWork({
+    options,
+    state,
+    policy,
+    seenKeys,
+    octokit,
+    trigger,
+    nowMs,
+    maxCommentAgeMinutes,
+    orgMembershipCache,
+    prCommentsCache,
+  });
   const collectEvidenceFn = options.deps?.collectEvidence ?? collectEvidence;
   const runReviewPipelineFn = options.deps?.runReviewPipeline ?? runReviewPipeline;
   const runThreadReplyFn = options.deps?.runThreadReply ?? runThreadReply;
@@ -386,8 +382,9 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   const skippedDuplicate: WatcherMention[] = [];
   const waitingForCi: WatcherMention[] = [];
   const failed: WatcherMention[] = [];
-  const prCiPendingCache = new Map<string, boolean>();
-  const waitForCiMaxMinutes = options.waitForCiMaxMinutes ?? 90;
+  let reviewReadyCount = 0;
+  const readCi = options.deps?.readHeadCi ?? readHeadCi;
+  const waitForCi = options.waitForCi ?? options.config.watch?.waitForCi;
 
   for (const mention of mentions) {
     const key = makeCommentKey(mention.repoFullName, mention.commentId);
@@ -474,8 +471,8 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       );
       skippedDuplicate.push(mention);
       seenKeys.add(key);
-      if (!options.checkOnly && !options.dryRun) {
-        if (mention.threadId) {
+      if ((!options.checkOnly || options.planWork) && !options.dryRun) {
+        if (mention.threadId && !options.planWork) {
           try {
             await octokit.rest.activity.markThreadAsRead({
               thread_id: mention.threadId,
@@ -490,60 +487,19 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       continue;
     }
 
-    // Zero-Docker CI wait gate: when --wait-for-ci is enabled, defer full PR reviews
-    // while Jenkins / commit statuses on the PR head SHA are still `pending` (up to waitForCiMaxMinutes).
+    const ci = waitForCi && !isThreadReply ? await readCi(octokit, mention) : undefined;
+    if (ci || options.planWork) rememberCiMention(state, mention);
+    const ciKey = ci?.headSha ? `${prCacheKey}@${ci.headSha}` : undefined;
+    const previous = ciKey ? state.ciActions?.[ciKey] : undefined;
     if (
-      !isThreadReply &&
-      options.waitForCi &&
-      !mention.flags.full &&
-      octokit.rest.pulls.get &&
-      octokit.rest.repos?.getCombinedStatusForRef
+      ci &&
+      (!ciKey ||
+        ci.state === 'waiting' ||
+        (ci.state === 'failure' &&
+          (!ci.failureId || (previous?.failureId === ci.failureId && !previous.retryUnconfirmed))))
     ) {
-      const mentionMs = mention.createdAt ? Date.parse(mention.createdAt) : Number.NaN;
-      const ageMinutes = Number.isFinite(mentionMs) ? (nowMs - mentionMs) / 60_000 : 0;
-      if (ageMinutes < waitForCiMaxMinutes) {
-        let headSha = prHeadShaCache.get(prCacheKey);
-        if (!prHeadShaCache.has(prCacheKey)) {
-          try {
-            const prRes = await octokit.rest.pulls.get({
-              owner: mention.owner,
-              repo: mention.repo,
-              pull_number: mention.prNumber,
-            });
-            headSha = prRes.data.head?.sha;
-          } catch {
-            headSha = undefined;
-          }
-          prHeadShaCache.set(prCacheKey, headSha);
-        }
-        if (headSha) {
-          const ciCacheKey = `${prCacheKey}@${headSha}`;
-          let ciPending = prCiPendingCache.get(ciCacheKey);
-          if (ciPending === undefined) {
-            try {
-              const statusRes = await octokit.rest.repos.getCombinedStatusForRef({
-                owner: mention.owner,
-                repo: mention.repo,
-                ref: headSha,
-              });
-              const statuses = statusRes.data.statuses ?? [];
-              ciPending =
-                statuses.some((s) => (s.state ?? '').toLowerCase() === 'pending') ||
-                (statuses.length > 0 && (statusRes.data.state ?? '').toLowerCase() === 'pending');
-            } catch {
-              ciPending = false;
-            }
-            prCiPendingCache.set(ciCacheKey, ciPending);
-          }
-          if (ciPending) {
-            options.logger?.info(
-              `Deferring ${mention.repoFullName}#${mention.prNumber}: CI/Jenkins still pending on ${headSha.slice(0, 7)} (age ${Math.max(0, Math.round(ageMinutes))}m < ${waitForCiMaxMinutes}m limit).`,
-            );
-            waitingForCi.push(mention);
-            continue;
-          }
-        }
-      }
+      waitingForCi.push(mention);
+      continue;
     }
 
     // Rate limit & daily USD budget guard (deferred mentions are NOT marked seen)
@@ -563,7 +519,23 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       continue;
     }
 
-    if (options.checkOnly) {
+    const planned = readyWorkItem(mention, ci);
+    if (
+      options.workItem &&
+      (planned.kind !== options.workItem.kind ||
+        (options.workItem.headSha && planned.headSha !== options.workItem.headSha) ||
+        (options.workItem.failureId && planned.failureId !== options.workItem.failureId))
+    ) {
+      waitingForCi.push(mention);
+      continue;
+    }
+    if (options.ciOnly && ci?.state !== 'failure') {
+      pending.push(mention);
+      continue;
+    }
+    if (options.checkOnly || options.planWork) {
+      work.push(planned);
+      if (ci?.state !== 'failure') reviewReadyCount++;
       pending.push(mention);
       continue;
     }
@@ -581,6 +553,103 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     let actuallyRan = true;
 
     try {
+      if (ci?.state === 'failure' && ciKey && ci.failureId) {
+        const failureId = ci.failureId;
+        const marker = ciMarker(ci.headSha!, failureId, previous?.retryUnconfirmed);
+        if (hasCiMarker(cachedComments?.issueComments, botLogin, marker)) {
+          if (!options.dryRun) {
+            state.ciActions ??= {};
+            state.ciActions[ciKey] = { failureId, retried: Boolean(previous?.retried) };
+            saveSeenState(statePath, state, nowFn());
+          }
+          waitingForCi.push(mention);
+          continue;
+        }
+        if (previous?.retryUnconfirmed) {
+          const latest = await readCi(octokit, mention);
+          if (
+            !options.dryRun &&
+            latest.headSha === ci.headSha &&
+            latest.failureId === failureId &&
+            latest.state === 'failure'
+          ) {
+            await octokit.rest.issues.createComment({
+              owner: mention.owner,
+              repo: mention.repo,
+              issue_number: mention.prNumber,
+              body: `CI is still failing. I could not confirm that all failed tasks were queued for retry. Please check the CiviCRM-PR batch. Full review will wait for green CI.\n\n${marker}`,
+            });
+            delete previous.retryUnconfirmed;
+            saveSeenState(statePath, state, nowFn());
+          }
+          waitingForCi.push(mention);
+          continue;
+        }
+        const failedStatuses = ci.statuses.filter(
+          (s) => s.state === 'failure' || s.state === 'error',
+        );
+        let submitRetry: (() => Promise<void>) | undefined;
+        const [report, patch] = await Promise.all([
+          (options.deps?.fetchJenkinsStatus ?? fetchJenkinsStatus)({
+            statuses: failedStatuses,
+            onRetryAvailable: (submit) => {
+              submitRetry = submit;
+            },
+          }),
+          (options.deps?.fetchCiPatch ?? fetchCiPatch)(mention, token),
+        ]);
+        const decision = await (options.deps?.triageCiFailure ?? triageCiFailure)({
+          report,
+          patch,
+        });
+        estimatedUsd = decision.estimatedUsd;
+        const current = await readCi(octokit, mention);
+        if (
+          current.headSha === ci.headSha &&
+          current.failureId === ci.failureId &&
+          current.state === 'failure'
+        ) {
+          const retry =
+            decision.classification === 'flaky' &&
+            report.failureEvidenceComplete &&
+            !previous?.retried &&
+            mention.repoFullName.toLowerCase() === 'civicrm/civicrm-core' &&
+            failedStatuses.length === 1 &&
+            failedStatuses[0]?.context === 'CiviCRM-PR' &&
+            failedStatuses[0]?.source === 'status'
+              ? submitRetry
+              : undefined;
+          const body = ciCommentBody(decision, ci.headSha!, failureId);
+          options.logger?.info(
+            `CI triage for ${prCacheKey}: ${retry ? 'retry failed Duderino tasks' : body}`,
+          );
+          if (!options.dryRun) {
+            await applyCiAction({
+              state,
+              ciKey,
+              failureId,
+              retry,
+              body,
+              mention,
+              octokit,
+              save: () => saveSeenState(statePath, state, nowFn()),
+            });
+          }
+        }
+        state.recentRuns.push({
+          at: new Date(nowFn()).toISOString(),
+          repo: mention.repoFullName,
+          prNumber: mention.prNumber,
+          commentId: mention.commentId,
+          kind: 'triage',
+          classification: decision.classification,
+          headSha: ci.headSha,
+          failureId,
+          estimatedUsd,
+        });
+        waitingForCi.push(mention);
+        continue;
+      }
       if (options.onProcessMention) {
         const res = await options.onProcessMention(mention);
         if (res && typeof res.estimatedUsd === 'number') {
@@ -656,15 +725,24 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             prNumber: mention.prNumber,
             githubToken: token,
             incremental: !mention.flags.full,
+            expectedHeadSha: ci?.headSha,
           });
         options.logger?.info(
           `Collected evidence for ${mention.repoFullName}#${mention.prNumber}: ${bundle.diffFiles.length} file(s), A/B=${bundle.abReport.executed ? `executed (${bundle.abReport.checks.length} check(s))` : 'skipped'}`,
         );
 
         try {
-          // Idempotency guard even if local seen.json was deleted or watcher moved hosts:
-          // skip if this exact comment already triggered a posted review, or if the
-          // current head SHA was already reviewed and `--full` was not explicitly requested.
+          if (ci) {
+            const current = await readCi(octokit, mention);
+            if (
+              current.state !== 'success' ||
+              current.headSha !== bundle.pr.headSha ||
+              current.headSha !== ci.headSha
+            ) {
+              waitingForCi.push(mention);
+              continue;
+            }
+          }
           const markers = extractAllReviewedMarkers(bundle.comments, botLogin);
           const alreadyTriggered = markers.some((m) => m.triggerCommentId === mention.commentId);
           const sameHeadAlreadyReviewed =
@@ -691,6 +769,21 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
               usage,
             });
             estimatedUsd = review.tokenUsage?.estimatedUsd;
+            if (ci) {
+              const current = await readCi(octokit, mention);
+              if (current.state !== 'success' || current.headSha !== ci.headSha) {
+                state.recentRuns.push({
+                  at: new Date(nowFn()).toISOString(),
+                  repo: mention.repoFullName,
+                  prNumber: mention.prNumber,
+                  commentId: mention.commentId,
+                  kind: 'review',
+                  estimatedUsd,
+                });
+                waitingForCi.push(mention);
+                continue;
+              }
+            }
             saveReviewJson(options, mention, review, bundle, {
               format: REVIEW_FORMAT,
               preset: effectiveConfig.preset,
@@ -725,6 +818,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         }
       }
     } catch (err) {
+      if (err instanceof CiHeadChangedError) {
+        waitingForCi.push(mention);
+        continue;
+      }
       // Count the attempt against the rate/budget caps (the models may already have run) and
       // keep going, so one failing mention neither loops forever nor blocks the others.
       const message = err instanceof Error ? err.message : String(err);
@@ -743,12 +840,21 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         repo: mention.repoFullName,
         prNumber: mention.prNumber,
         commentId: mention.commentId,
-        kind: isThreadReply ? 'reply' : 'review',
+        kind: ci?.state === 'failure' ? 'triage' : isThreadReply ? 'reply' : 'review',
         ...(estimatedUsd !== undefined ? { estimatedUsd } : {}),
       });
       if (!options.dryRun) {
         state.failedAttempts = { ...state.failedAttempts, [key]: attempts };
-        if (giveUp) {
+        if (giveUp && ci?.state === 'failure' && ciKey && ci.failureId) {
+          // A failed triage must leave the review eligible once CI turns green.
+          state.ciActions ??= {};
+          state.ciActions[ciKey] = {
+            ...state.ciActions[ciKey],
+            failureId: ci.failureId,
+            retried: Boolean(state.ciActions[ciKey]?.retried),
+          };
+          delete state.failedAttempts[key];
+        } else if (giveUp) {
           seenKeys.add(key);
           state.seenCommentKeys.push(key);
           delete state.failedAttempts[key];
@@ -814,13 +920,13 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     }
   }
 
-  if (!options.checkOnly && !options.dryRun) {
-    // The If-Modified-Since cursor advances only when no mention is left for a later pass:
-    // deferred by a cap, waiting for CI, or failed with attempts left.
+  if ((!options.checkOnly || options.planWork) && !options.dryRun) {
+    // The planner saves deferred mentions with the cursor. A standalone watcher re-polls them.
     const retryable = failed.some(
       (m) => !seenKeys.has(makeCommentKey(m.repoFullName, m.commentId)),
     );
-    if (pendingLastModified && throttled.length === 0 && waitingForCi.length === 0 && !retryable) {
+    const complete = !throttled.length && !waitingForCi.length && !pending.length && !retryable;
+    if (pendingLastModified && (options.planWork || complete)) {
       state.lastModified = pendingLastModified;
     }
     saveSeenState(statePath, state, nowFn());
@@ -831,6 +937,12 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     throttled,
     skippedDuplicate,
     waitingForCi,
+    reviewReadyCount,
+    hadQueuedCi,
+    work,
+    ...(options.workItem && {
+      outcome: workerOutcome(options.workItem, state, runsBefore, seenKeys),
+    }),
     failed,
     ...(notifications ? { notifications } : {}),
   };
@@ -840,7 +952,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
  * Starts the `civireview watch` polling loop (or runs a single pass when `once: true`).
  */
 export async function runWatcher(options: WatcherOptions): Promise<WatcherPassResult | void> {
-  if (options.once || options.checkOnly) {
+  if (options.once || options.checkOnly || options.planWork || options.workItem) {
     return await runWatcherOnce(options);
   }
 

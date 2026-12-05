@@ -39,6 +39,14 @@ export interface RepoCommentsParams {
   page?: number;
 }
 
+interface RefPageParams {
+  owner: string;
+  repo: string;
+  ref: string;
+  per_page?: number;
+  page?: number;
+}
+
 export interface WatcherOctokit extends PublisherOctokit {
   rest: PublisherOctokit['rest'] & {
     search: {
@@ -56,6 +64,11 @@ export interface WatcherOctokit extends PublisherOctokit {
       }>;
     };
     issues: {
+      getComment?(params: {
+        owner: string;
+        repo: string;
+        comment_id: number;
+      }): Promise<{ data: WatcherCommentItem }>;
       listComments(params: {
         owner: string;
         repo: string;
@@ -74,6 +87,11 @@ export interface WatcherOctokit extends PublisherOctokit {
       }): Promise<unknown>;
     };
     pulls: PublisherOctokit['rest']['pulls'] & {
+      getReviewComment?(params: {
+        owner: string;
+        repo: string;
+        comment_id: number;
+      }): Promise<{ data: WatcherCommentItem }>;
       listReviewComments(params: {
         owner: string;
         repo: string;
@@ -104,10 +122,29 @@ export interface WatcherOctokit extends PublisherOctokit {
       }): Promise<{ status?: number }>;
     };
     repos?: {
-      getCombinedStatusForRef?(params: { owner: string; repo: string; ref: string }): Promise<{
+      getCombinedStatusForRef?(params: RefPageParams): Promise<{
         data: {
           state?: string;
-          statuses?: Array<{ context?: string; state?: string }>;
+          statuses?: Array<{
+            id?: number;
+            context?: string;
+            state?: string;
+            target_url?: string | null;
+            description?: string | null;
+          }>;
+        };
+      }>;
+    };
+    checks?: {
+      listForRef(params: RefPageParams & { filter: 'latest' }): Promise<{
+        data: {
+          check_runs: Array<{
+            id?: number;
+            name: string;
+            status: string;
+            conclusion?: string | null;
+            html_url?: string | null;
+          }>;
         };
       }>;
     };
@@ -141,7 +178,10 @@ export interface WatcherRunRecord {
   repo: string;
   prNumber: number;
   commentId: number;
-  kind: 'review' | 'reply';
+  kind: 'review' | 'reply' | 'triage';
+  classification?: 'relevant' | 'flaky' | 'unknown';
+  headSha?: string;
+  failureId?: string;
   estimatedUsd?: number;
 }
 
@@ -149,6 +189,11 @@ export interface SeenState {
   seenCommentKeys: string[];
   lastModified?: string;
   recentRuns?: WatcherRunRecord[];
+  ciQueue?: Record<
+    string,
+    Pick<WatcherMention, 'repoFullName' | 'prNumber' | 'commentId' | 'commentKind' | 'threadId'>
+  >;
+  ciActions?: Record<string, { failureId: string; retried: boolean; retryUnconfirmed?: boolean }>;
   /** Failed processing attempts per comment key; a mention is given up after a few. */
   failedAttempts?: Record<string, number>;
 }
@@ -176,7 +221,7 @@ export function loadSeenState(statePath: string): SeenState {
           typeof r.repo === 'string' &&
           typeof r.prNumber === 'number' &&
           typeof r.commentId === 'number' &&
-          (r.kind === 'review' || r.kind === 'reply'),
+          (r.kind === 'review' || r.kind === 'reply' || r.kind === 'triage'),
       )
     : [];
   const failedAttempts: Record<string, number> = {};
@@ -189,6 +234,8 @@ export function loadSeenState(statePath: string): SeenState {
     seenCommentKeys: Array.isArray(raw.seenCommentKeys) ? raw.seenCommentKeys.map(String) : [],
     lastModified: typeof raw.lastModified === 'string' ? raw.lastModified : undefined,
     recentRuns,
+    ciQueue: raw.ciQueue,
+    ciActions: raw.ciActions,
     failedAttempts,
   };
 }
@@ -208,9 +255,15 @@ export function saveSeenState(
     .slice(-1000);
 
   // Keep state bounded to last 5000 comment keys and last 48h of runs
+  const seen = new Set(state.seenCommentKeys);
+  const ciQueue = Object.entries(state.ciQueue ?? {}).filter(([key]) => !seen.has(key));
   const bounded: SeenState = {
+    ...(ciQueue.length ? { ciQueue: Object.fromEntries(ciQueue) } : {}),
     seenCommentKeys: state.seenCommentKeys.slice(-5000),
     ...(state.lastModified ? { lastModified: state.lastModified } : {}),
+    ...(state.ciActions
+      ? { ciActions: Object.fromEntries(Object.entries(state.ciActions).slice(-5000)) }
+      : {}),
     ...(recentRuns.length > 0 ? { recentRuns } : {}),
     ...(state.failedAttempts && Object.keys(state.failedAttempts).length > 0
       ? { failedAttempts: state.failedAttempts }
