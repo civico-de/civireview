@@ -133,7 +133,49 @@ new file mode 100644
     ]);
   });
 
-  test('probes the routes of an extension whose UI changed, not the dashboard', () => {
+  test('a menu path on an unchanged line is only a smoke probe', () => {
+    const res = discoverStandaloneRoutes({
+      diffFiles: parseUnifiedDiff(`diff --git a/xml/Menu/forms.xml b/xml/Menu/forms.xml
+--- a/xml/Menu/forms.xml
++++ b/xml/Menu/forms.xml
+@@ -1,2 +1,2 @@
+ <path>civicrm/afform/submission/verify</path>
+-<title>Old</title>
++<title>New</title>`),
+      config: { browser: BrowserConfigSchema.parse({}) },
+    });
+    expect(res.pages).toEqual(['civicrm/afform/submission/verify']);
+    expect(res.contextOnly).toBe(true);
+  });
+
+  test('a shared Afform directive does not select the submission verification callback', () => {
+    const path = 'ext/afform/core/ang/af/afJoin.directive.js';
+    const res = discoverStandaloneRoutes({
+      diffFiles: parseUnifiedDiff(`diff --git a/${path} b/${path}
+--- a/${path}
++++ b/${path}
+@@ -1 +1 @@
+-before();
++after();
+`),
+      extensionRouteSources: [
+        {
+          repoPrefix: 'ext/afform/core/',
+          files: [
+            {
+              path: 'xml/Menu/afform.xml',
+              content: '<path>civicrm/afform/submission/verify</path>',
+            },
+          ],
+        },
+      ],
+      config: { browser: BrowserConfigSchema.parse({}) },
+    });
+    expect(res.pages).toEqual(['civicrm/dashboard?reset=1']);
+    expect(res.usedFallback).toBe(true);
+  });
+
+  test('probes the changed form and ignores unrelated menu routes', () => {
     const res = discoverStandaloneRoutes({
       diffFiles: editorDiff(),
       extensionRouteSources: [
@@ -141,7 +183,7 @@ new file mode 100644
           repoPrefix: 'ext/widgets/',
           files: [
             {
-              path: 'ang/widgetAdmin.aff.php',
+              path: 'ang/widgetEditor.aff.php',
               content: "<?php return ['server_route' => 'civicrm/admin/widgets'];",
             },
             {
@@ -155,20 +197,48 @@ new file mode 100644
       config: { browser: BrowserConfigSchema.parse({}) },
     });
 
-    expect(res.pages).toEqual(['civicrm/admin/widgets', 'civicrm/widgets/return']);
+    expect(res.pages).toEqual(['civicrm/admin/widgets']);
     expect(res.usedFallback).toBe(false);
-    expect(res.reason).toContain('extension routes (2)');
+    expect(res.reason).toContain('extension routes (1)');
+  });
+
+  test('loads the form route when a metadata-only change omits it from the patch', () => {
+    const res = discoverStandaloneRoutes({
+      diffFiles: parseUnifiedDiff(`diff --git a/ang/editor.aff.php b/ang/editor.aff.php
+--- a/ang/editor.aff.php
++++ b/ang/editor.aff.php
+@@ -8 +8 @@
+-  'title' => 'Old',
++  'title' => 'New',`),
+      extensionRouteSources: [
+        {
+          repoPrefix: '',
+          files: [
+            {
+              path: 'ang/editor.aff.php',
+              content: "<?php return ['server_route' => 'civicrm/editor'];",
+            },
+          ],
+        },
+      ],
+      config: { browser: BrowserConfigSchema.parse({}) },
+    });
+    expect(res.pages).toEqual(['civicrm/editor']);
+    expect(res.contextOnly).toBe(false);
   });
 
   test('a public form of the extension is probed anonymously as well, a private one is not', () => {
     const res = discoverStandaloneRoutes({
-      diffFiles: editorDiff(),
+      diffFiles: [
+        ...editorDiff(),
+        { ...editorDiff()[0]!, path: 'ext/widgets/ang/widgetAdmin.aff.html' },
+      ],
       extensionRouteSources: [
         {
           repoPrefix: 'ext/widgets/',
           files: [
             {
-              path: 'ang/widgetPublic.aff.json',
+              path: 'ang/widgetEditor.aff.json',
               content: '{"server_route": "civicrm/widgets/signup", "is_public": true}',
             },
             {

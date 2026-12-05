@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import {
+  existsSync,
   mkdtempSync,
   writeFileSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import { collectBrowserMedia } from '../src/evidence/browser-media.ts';
 import { createLiveProbeTool } from '../src/runners/live-prove.ts';
 import { collectDemoRecordings } from '../src/evidence/ab/cms-demo.ts';
 
+import { parseUnifiedDiff } from '../src/evidence/diff-filter.ts';
 import { runStandaloneBrowserAb } from '../src/evidence/ab/static-browser.ts';
 import {
   AbConfigSchema,
@@ -135,9 +137,14 @@ test.each([true, false])(
   },
 );
 
-test.each([true, false])(
-  'standalone browser captures the tested routes on ck with video support=%p',
-  async (supported) => {
+test.each([
+  { supported: true, smoke: false, regression: true },
+  { supported: false, smoke: false, regression: true },
+  { supported: true, smoke: true, regression: false },
+  { supported: true, smoke: true, regression: true },
+])(
+  'standalone browser media with video support=$supported and smoke=$smoke and regression=$regression',
+  async ({ supported, smoke, regression }) => {
     const root = runDir(),
       mediaDir = join(root, 'media'),
       notVerified: string[] = [];
@@ -155,8 +162,15 @@ test.each([true, false])(
       imageA: 'fixture:a',
       imageB: 'fixture:b',
       abMounts: [],
-      diffFiles: [],
-      browserConfig: BrowserConfigSchema.parse({ pages: ['civicrm/dashboard'] }),
+      diffFiles: smoke
+        ? parseUnifiedDiff(`diff --git a/ang/editor.js b/ang/editor.js
+--- a/ang/editor.js
++++ b/ang/editor.js
+@@ -1 +1 @@
+-before();
++after();`)
+        : [],
+      browserConfig: BrowserConfigSchema.parse({ pages: smoke ? [] : ['civicrm/dashboard'] }),
       effectiveCfg: {
         ab: AbConfigSchema.parse({}),
         checks: ChecksConfigSchema.parse({ browser: true }),
@@ -204,12 +218,23 @@ test.each([true, false])(
                   ],
                 }
               : {}),
-            render_regressions: [{ route: 'civicrm/dashboard', after: 'blank' }],
+            render_regressions: regression ? [{ route: 'civicrm/dashboard', after: 'blank' }] : [],
           }),
         );
-        return { exitCode: 1, stdout: '', stderr: '' };
+        return { exitCode: regression ? 1 : 0, stdout: '', stderr: '' };
       },
     });
+    if (smoke) {
+      expect(actualProbes).toBe(1);
+      expect(recordedRequests).toBe(0);
+      expect(report.browserDiff?.smokeOnly).toBe(true);
+      expect(report.browserDiff?.screenshots).toHaveLength(regression ? 1 : 0);
+      expect(report.browserDiff?.videos).toBeUndefined();
+      expect(report.browserDiff?.render_regressions).toHaveLength(regression ? 1 : 0);
+      expect(existsSync(mediaDir)).toBe(regression);
+      expect(existsSync(join(root, 'evidence', 'screenshots'))).toBe(regression);
+      return;
+    }
     const names = readdirSync(mediaDir);
     expect(names).toHaveLength(supported ? 4 : 2);
     expect(names.some((f) => f.endsWith('-base.png'))).toBe(true);

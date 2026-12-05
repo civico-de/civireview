@@ -189,6 +189,20 @@ export const BrowserDiffReportSchema = z.object({
 });
 export type BrowserDiffReport = z.infer<typeof BrowserDiffReportSchema>;
 
+/** A smoke probe provides review evidence when it detects a regression. */
+export function hasBrowserEvidence(diff: BrowserDiffReport): boolean {
+  return (
+    !diff.smokeOnly ||
+    [
+      diff.render_regressions,
+      diff.new_page_errors,
+      diff.new_console_errors,
+      diff.new_network_failures,
+      diff.new_a11y_violations,
+    ].some((findings) => findings.length > 0)
+  );
+}
+
 /** One `ck demo` run of the PR on a CMS other than Standalone. */
 export const CmsDemoResultSchema = z.object({
   cms: z.string(),

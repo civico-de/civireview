@@ -461,7 +461,7 @@ export function buildVerificationMatrix(bundle: EvidenceBundle): {
         matrix.push({
           check: 'Browser A/B (Standalone)',
           status: consoleErrs + pageErrs + netFails + renderReg > 0 ? 'FAIL' : 'WARN',
-          detail: `Probed ${routesCount} route(s): ${consoleErrs} console, ${pageErrs} page, ${netFails} network, ${a11yViol} a11y, ${renderReg} render regression(s).`,
+          detail: `${bd.smokeOnly ? 'Smoke test on' : 'Probed'} ${routesCount} route(s): ${consoleErrs} console, ${pageErrs} page, ${netFails} network, ${a11yViol} a11y, ${renderReg} render regression(s).`,
         });
       } else if ((typeof bd.counts?.routes === 'number' ? bd.counts.routes : routesCount) === 0) {
         matrix.push({

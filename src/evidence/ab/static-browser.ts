@@ -12,6 +12,7 @@ import { discoverStandaloneRoutes, readExtensionRouteSources } from '../browser-
 import { parseXmlAttr } from '../repo-detect.ts';
 import {
   BrowserDiffReportSchema,
+  hasBrowserEvidence,
   LiveSurfaceDiffSchema,
   type BrowserDiffReport,
   type DiffFile,
@@ -436,6 +437,7 @@ export async function runStandaloneBrowserAb(
         prBody: ctx.prBody,
         extensionRouteSources: readExtensionRouteSources(
           targets.map((t) => ({ hostDir: t.hostB, repoPrefix: t.repoPrefix })),
+          ctx.diffFiles,
         ),
         config: { browser: ctx.browserConfig },
       })
@@ -473,7 +475,8 @@ export async function runStandaloneBrowserAb(
   const surfaceDiffPath = join(subOut, 'surface-diff.json');
 
   const browserAbName = buildCkAbName(ctx.workDir, 'browser-ab');
-  let recordVideo = Boolean(ctx.mediaDir && hasRoutes);
+  const smokeOnly = routes.usedFallback || routes.contextOnly;
+  let recordVideo = Boolean(ctx.mediaDir && hasRoutes && !smokeOnly);
   const buildBrowserArgs = (withName: boolean): string[] => [
     ...ctx.ckCommand,
     'ab',
@@ -651,8 +654,10 @@ export async function runStandaloneBrowserAb(
     const destScreenshotsDir = ctx.outputDir ? join(ctx.outputDir, 'screenshots') : undefined;
 
     const mediaDir = ctx.mediaDir;
+    if (smokeOnly) browserDiff.smokeOnly = true;
+    const keepScreenshots = hasBrowserEvidence(browserDiff);
     const copiedScreenshots = await Promise.all(
-      browserDiff.screenshots.map(async (shot, idx) => {
+      (keepScreenshots ? browserDiff.screenshots : []).map(async (shot, idx) => {
         const prefix = browserCaptureName(shot.route, shot.mode, idx);
         const copy = async (raw: string | null | undefined, side: 'base' | 'pr') => {
           if (!raw) return;
@@ -681,7 +686,7 @@ export async function runStandaloneBrowserAb(
       }),
     );
     const videos =
-      mediaDir && browserDiff.videos
+      !smokeOnly && mediaDir && browserDiff.videos
         ? await Promise.all(
             browserDiff.videos.map(async (video, idx) => {
               const prefix = browserCaptureName(video.route, video.mode, idx);
@@ -707,8 +712,7 @@ export async function runStandaloneBrowserAb(
           ? browserDiff.probedAnonymousRoutes
           : routes.anonymousPages,
       screenshots: copiedScreenshots,
-      ...(videos ? { videos } : {}),
-      ...(routes.usedFallback || routes.contextOnly ? { smokeOnly: true } : {}),
+      videos,
       ...(keptUrls ? { urls: keptUrls } : {}),
     };
   }

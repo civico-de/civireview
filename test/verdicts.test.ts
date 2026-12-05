@@ -1,3 +1,4 @@
+import { BrowserDiffReportSchema } from '../src/evidence/types.ts';
 import { expect, test } from 'bun:test';
 import type { VerifiedFinding } from '../src/engine/schemas.ts';
 import { deduplicateVerifiedFindings } from '../src/engine/findings.ts';
@@ -52,6 +53,11 @@ test('a run counts as evidence only when it produced a result', () => {
       abReport: { ...base.abReport, checks: [], browserDiff: undefined, ...abReport } as never,
       staticDelta: { ...base.staticDelta, toolsRun },
     });
+  const smoke = BrowserDiffReportSchema.parse({ smokeOnly: true, counts: { routes: 1 } });
+  expect(hasRunEvidence(withAb({ browserDiff: smoke }))).toBe(false);
+  expect(hasRunEvidence(withAb({ browserDiff: { ...smoke, new_page_errors: ['boom'] } }))).toBe(
+    true,
+  );
   const check = { ...base.abReport.checks[0]! };
   expect(hasRunEvidence(withAb({}))).toBe(false);
   expect(hasRunEvidence(withAb({ checks: [{ ...check, status: 'ERROR' }] }))).toBe(false);

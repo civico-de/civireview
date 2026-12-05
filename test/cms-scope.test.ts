@@ -400,7 +400,7 @@ describe('route mentions', () => {
     expect(discover(context + second).contextOnly).toBe(false);
   });
 
-  test('a route an extension declares for its changed UI counts', () => {
+  test('an unrelated menu declaration does not upgrade a context link to verified coverage', () => {
     const tpl = `diff --git a/ext/foo/templates/Foo.tpl b/ext/foo/templates/Foo.tpl
 --- a/ext/foo/templates/Foo.tpl
 +++ b/ext/foo/templates/Foo.tpl
@@ -428,7 +428,7 @@ describe('route mentions', () => {
           files: [{ path: 'ext/foo/xml/Menu/foo.xml', content: '<path>civicrm/foo/list</path>' }],
         },
       ]),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test('a route the PR description names counts, also when the diff has it as context', () => {

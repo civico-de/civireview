@@ -18,25 +18,27 @@ export interface ExtensionRouteSource {
   files: Array<{ path: string; content: string }>;
 }
 
-/**
- * Reads the files that define an extension's routes: `xml/Menu/*.xml` and the
- * Afform metadata (`*.aff.json`, `*.aff.php`) under `ang/`.
- */
+function changedAfformMetadata(changedPaths: Set<string>, path: string): boolean {
+  return changedPaths.has(path) || changedPaths.has(path.replace(/\.(json|php)$/, '.html'));
+}
+
+/** Reads the metadata of forms whose template or metadata changed. */
 export function readExtensionRouteSources(
   roots: Array<{ hostDir: string; repoPrefix: string }>,
+  diffFiles: DiffFile[],
 ): ExtensionRouteSource[] {
+  const changedPaths = new Set(diffFiles.filter((f) => f.status !== 'deleted').map((f) => f.path));
   return roots.map(({ hostDir, repoPrefix }) => {
     const files: ExtensionRouteSource['files'] = [];
-    for (const [sub, pattern] of [
-      ['ang', /\.aff\.(json|php)$/i],
-      ['xml/Menu', /\.xml$/i],
-    ] as const) {
-      const dir = join(hostDir, sub);
-      if (!existsSync(dir)) continue;
-      for (const name of readdirSync(dir).toSorted()) {
-        if (pattern.test(name)) {
-          files.push({ path: `${sub}/${name}`, content: readFileSync(join(dir, name), 'utf8') });
-        }
+    const dir = join(hostDir, 'ang');
+    if (existsSync(dir)) {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).toSorted((a, b) =>
+        a.name.localeCompare(b.name),
+      )) {
+        if (!entry.isFile() || !/\.aff\.(json|php)$/.test(entry.name)) continue;
+        const path = `ang/${entry.name}`;
+        if (changedAfformMetadata(changedPaths, repoPrefix + path))
+          files.push({ path, content: readFileSync(join(dir, entry.name), 'utf8') });
       }
     }
     return { repoPrefix, files };
@@ -112,7 +114,7 @@ function getAddedDiffLines(rawPatch: string): string {
 /**
  * Discovers Standalone browser routes to probe from explicit config/CLI flags,
  * live `surface-diff.json`, static Menu XML / Afform JSON / diff / PR body,
- * the routes of a touched extension, falling back to `civicrm/dashboard?reset=1` when UI assets changed.
+ * metadata paired with changed Afform templates, falling back to `civicrm/dashboard?reset=1` when UI assets changed.
  */
 export function discoverStandaloneRoutes(
   input: DiscoverStandaloneRoutesInput,
@@ -201,10 +203,11 @@ export function discoverStandaloneRoutes(
   for (const file of diffFiles) {
     if (file.status === 'deleted') continue;
     const content = getActiveDiffLines(file.rawPatch);
+    const added = getAddedDiffLines(file.rawPatch);
 
     if (file.flags.isMenuXml) {
       const pathRe = /<path>\s*([^<]+?)\s*<\/path>/gi;
-      for (const m of content.matchAll(pathRe)) {
+      for (const m of added.matchAll(pathRe)) {
         if (m[1]) {
           const beforeLen = autoPages.length;
           addAutoPage(m[1]);
@@ -241,7 +244,7 @@ export function discoverStandaloneRoutes(
         }
       }
     }
-    for (const m of getAddedDiffLines(file.rawPatch).matchAll(ROUTE_MENTION_RE)) {
+    for (const m of added.matchAll(ROUTE_MENTION_RE)) {
       ofChange(m[1]);
     }
   }
@@ -258,22 +261,15 @@ export function discoverStandaloneRoutes(
     }
   }
 
-  // 4. Every route of an extension whose UI the diff touches: a changed template
-  // rarely changes the file that declares the page it renders on.
+  // A changed Afform template renders at the route declared in its companion metadata.
+  const changedPaths = new Set(diffFiles.filter((f) => f.status !== 'deleted').map((f) => f.path));
   let extensionRouteCount = 0;
   for (const source of input.extensionRouteSources ?? []) {
-    const uiTouched = diffFiles.some(
-      (f) =>
-        f.path.startsWith(source.repoPrefix) &&
-        (f.flags.isFrontendAsset || f.flags.isSmartyTemplate || f.flags.isAfform),
-    );
-    if (!uiTouched) continue;
     for (const file of source.files) {
-      const routeRe = file.path.endsWith('.xml')
-        ? /<path>\s*([^<]+?)\s*<\/path>/gi
-        : /["']server_route["']\s*(?::|=>)\s*["']([^"']+)["']/gi;
-      const isPublic =
-        !file.path.endsWith('.xml') && /["']is_public["']\s*(?::|=>)\s*true\b/i.test(file.content);
+      if (!/\.aff\.(json|php)$/.test(file.path)) continue;
+      if (!changedAfformMetadata(changedPaths, source.repoPrefix + file.path)) continue;
+      const routeRe = /["']server_route["']\s*(?::|=>)\s*["']([^"']+)["']/gi;
+      const isPublic = /["']is_public["']\s*(?::|=>)\s*true\b/i.test(file.content);
       for (const m of file.content.matchAll(routeRe)) {
         const beforeLen = autoPages.length;
         addAutoPage(m[1]);

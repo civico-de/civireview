@@ -1,4 +1,4 @@
-import type { EvidenceBundle } from '../evidence/types.ts';
+import { hasBrowserEvidence, type EvidenceBundle } from '../evidence/types.ts';
 import type { CandidateFinding, TriageOutput, VerifiedFinding } from './schemas.ts';
 
 /** Verifier calls for candidates still without a verdict before the review fails. */
@@ -80,7 +80,10 @@ export function hasRunEvidence(bundle: EvidenceBundle): boolean {
   return (
     checks.some((c) => c.status === 'PASS' || c.status === 'FAIL') ||
     bundle.staticDelta.toolsRun.length > 0 ||
-    (browserDiff !== undefined && !browserDiff.error && browserDiff.counts?.routes !== 0) ||
+    (browserDiff !== undefined &&
+      !browserDiff.error &&
+      browserDiff.counts?.routes !== 0 &&
+      hasBrowserEvidence(browserDiff)) ||
     (live !== undefined && !live.error)
   );
 }

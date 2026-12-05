@@ -368,7 +368,7 @@ describe('browser probe of a bundled core extension', () => {
     const wt = coreWorktrees();
     mkdirSync(join(wt.b, 'ext/widgets/ang'), { recursive: true });
     writeFileSync(
-      join(wt.b, 'ext/widgets/ang/widgetAdmin.aff.php'),
+      join(wt.b, 'ext/widgets/ang/widgetEditor.aff.php'),
       "<?php return ['server_route' => 'civicrm/admin/widgets'];",
     );
     const { call, browserDiff } = await probeBrowser(wt);
