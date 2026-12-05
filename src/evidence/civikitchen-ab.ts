@@ -44,7 +44,12 @@ import {
   resolveAvailableCivikitchenImage,
 } from './ab/image-drift.ts';
 import { defaultExec } from './ab/exec.ts';
-import { removeCmsStack, runCmsDemosForDiff, type KeptCmsSite } from './ab/cms-demo.ts';
+import {
+  collectDemoRecordings,
+  removeCmsStack,
+  runCmsDemosForDiff,
+  type KeptCmsSite,
+} from './ab/cms-demo.ts';
 
 import { checkoutPrMerge } from './ab/merge-ref.ts';
 import { runStandaloneBrowserAb, runStaticAndLifecycleChecks } from './ab/static-browser.ts';
@@ -140,6 +145,7 @@ export interface RunCiviKitchenAbOptions {
   reviewConfig?: ReviewSettings;
   prBody?: string;
   outputDir?: string;
+  mediaDir?: string;
   execFn?: ExecFn;
   worktreeBaseDir?: string;
 }
@@ -150,6 +156,7 @@ export interface LiveBrowser {
   ck: string[];
   /** CMS sites left running with the change applied, until `cleanup()`. */
   cmsSites: KeptCmsSite[];
+  mediaDir?: string;
 }
 
 export interface CiviKitchenAbOutcome {
@@ -749,6 +756,7 @@ export async function runCiviKitchenAb(
         const demoRes = await execFn([...ck.command, 'demo', patchFile, '--out', demoOut], {
           timeoutMs: 300_000,
         });
+        if (options.mediaDir) await collectDemoRecordings(demoOut, 'standalone', options.mediaDir);
         if (demoRes.exitCode === 0) {
           demoArtifactsDir = demoOut;
           demoConsoleErrors.push(...parseDemoErrors(demoRes.stdout));
@@ -771,6 +779,7 @@ export async function runCiviKitchenAb(
             browserConfig,
             notVerified,
             ...(browserCk ? { kept: keptCmsSites } : {}),
+            mediaDir: options.mediaDir,
           })),
         );
       }
@@ -885,6 +894,7 @@ export async function runCiviKitchenAb(
         workDir,
         outRoot,
         outputDir: options.outputDir,
+        mediaDir: options.mediaDir,
         repoInfo,
         worktreeA,
         worktreeB,
@@ -978,7 +988,9 @@ export async function runCiviKitchenAb(
     },
     ...(keptUrls ? { urls: keptUrls } : {}),
     ...(keptComposeFiles ? { composeFiles: keptComposeFiles } : {}),
-    ...(browserCk ? { browser: { ck: browserCk, cmsSites: keptCmsSites } } : {}),
+    ...(browserCk
+      ? { browser: { ck: browserCk, cmsSites: keptCmsSites, mediaDir: options.mediaDir } }
+      : {}),
     ...(keepLive ? { workDir } : {}),
     cleanup,
   };

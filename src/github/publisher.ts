@@ -78,6 +78,7 @@ export interface PublisherOctokit {
 }
 
 export interface PublishReviewOptions {
+  browserMediaUrl?: string;
   owner: string;
   repo: string;
   prNumber: number;
@@ -338,6 +339,7 @@ export async function publishReview(options: PublishReviewOptions): Promise<Publ
     maxInlineComments: options.maxInlineComments,
     triggerCommentId: commentId,
     mentionUsers: options.mentionUsers,
+    browserMediaUrl: options.browserMediaUrl,
   });
 
   if (dryRun) {

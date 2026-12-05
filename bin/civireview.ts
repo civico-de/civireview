@@ -1,8 +1,17 @@
 #!/usr/bin/env bun
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readdirSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { parsePrTarget, splitOwnerRepo } from './pr-target.ts';
 import { Octokit } from '@octokit/rest';
 import { loadConfig } from '../src/config/loader.ts';
 import {
@@ -22,6 +31,7 @@ import { collectEvidence } from '../src/evidence/collector.ts';
 import { resolveGitHubToken } from '../src/evidence/github.ts';
 import { EvidenceBundleSchema } from '../src/evidence/types.ts';
 import { parseMentionCommand } from '../src/github/commands.ts';
+import { hasBrowserMedia } from '../src/github/browser-media-link.ts';
 import { formatReviewMarkdown } from '../src/github/formatter.ts';
 import { publishReview, publishThreadReply } from '../src/github/publisher.ts';
 import { buildThreadContextFromBundle, formatThreadReplyBody } from '../src/github/thread-reply.ts';
@@ -77,6 +87,8 @@ Common Options:
   --full                    Ignore incremental marker and review full PR diff
   --dry-run                 Print formatted output instead of posting to GitHub
   --out <path>              Output directory or file path
+  --browser-media-dir <dir> Collect browser screenshots and recordings for this run
+  --browser-media-url <url> Link to this run’s GitHub Actions browser evidence
   --cwd <dir>               Repository working directory (default: process.cwd())
   --base <ref>              (local) Branch to compare against
   --head-sha <sha>          (evidence) Fail when the PR head is no longer this commit
@@ -122,14 +134,6 @@ Rerender Options:
   --bot-login <login>       Only match reviews posted by this login
 `;
 
-function splitOwnerRepo(slug: string): { owner: string; repo: string } {
-  const parts = slug.trim().split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`Invalid repository slug "${slug}". Expected "<owner>/<repo>".`);
-  }
-  return { owner: parts[0], repo: parts[1] };
-}
-
 function parseCsvList(values?: string[]): string[] | undefined {
   if (!values || values.length === 0) return undefined;
   const items = values
@@ -137,41 +141,6 @@ function parseCsvList(values?: string[]): string[] | undefined {
     .map((s) => s.trim())
     .filter(Boolean);
   return items.length > 0 ? items : undefined;
-}
-
-function parsePrTarget(
-  target: string,
-  repoFlag?: string,
-): { owner: string; repo: string; prNumber: number } {
-  const urlMatch = target.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i);
-  if (urlMatch?.[1] && urlMatch[2] && urlMatch[3]) {
-    return {
-      owner: urlMatch[1],
-      repo: urlMatch[2],
-      prNumber: Number(urlMatch[3]),
-    };
-  }
-
-  const slugMatch = target.match(/^([^/\s]+)\/([^#\s]+)#(\d+)$/);
-  if (slugMatch?.[1] && slugMatch[2] && slugMatch[3]) {
-    return {
-      owner: slugMatch[1],
-      repo: slugMatch[2],
-      prNumber: Number(slugMatch[3]),
-    };
-  }
-
-  const prNum = Number(target);
-  if (!Number.isInteger(prNum) || prNum <= 0) {
-    throw new Error(
-      `Invalid PR target "${target}". Provide a PR URL, owner/repo#123, or PR number with --repo.`,
-    );
-  }
-  if (!repoFlag) {
-    throw new Error('--repo <owner/name> is required when passing a bare PR number.');
-  }
-  const { owner, repo } = splitOwnerRepo(repoFlag);
-  return { owner, repo, prNumber: prNum };
 }
 
 async function resolveGitLocalRefs(
@@ -353,6 +322,8 @@ async function main(): Promise<void> {
       exclude: { type: 'string', multiple: true },
       page: { type: 'string', multiple: true },
       out: { type: 'string' },
+      'browser-media-dir': { type: 'string' },
+      'browser-media-url': { type: 'string' },
       base: { type: 'string' },
       'base-sha': { type: 'string' },
       'head-sha': { type: 'string' },
@@ -400,6 +371,12 @@ async function main(): Promise<void> {
   const excludeList = parseCsvList(values.exclude);
   const pageList = parseCsvList(values.page);
 
+  const mediaDir = values['browser-media-dir'] ? resolve(values['browser-media-dir']) : undefined;
+  const mediaUrl = values['browser-media-url'];
+  if (mediaDir && existsSync(mediaDir) && readdirSync(mediaDir).length)
+    throw new Error('--browser-media-dir must be empty for a new run');
+  if (mediaDir && subcommand === 'watch' && !values['work-item'])
+    throw new Error('--browser-media-dir requires a single watch --work-item');
   if (subcommand === 'rerender') {
     const dir = positionals[0];
     if (!dir) throw new Error('civireview rerender requires <saved-review-dir>');
@@ -409,7 +386,13 @@ async function main(): Promise<void> {
         'civireview rerender needs GITHUB_TOKEN of the account that posted the review.',
       );
     const octokit = new Octokit({ auth: token }) as unknown as RerenderOctokit;
-    const plan = await planRerender(loadSavedReview(resolve(dir)), octokit, values['bot-login']);
+    const saved = loadSavedReview(resolve(dir));
+    if (mediaUrl) {
+      if (saved.bundle.pr.isPrivateRepo !== false)
+        throw new Error('Public browser media requires a public PR');
+      saved.render.browserMediaUrl = mediaUrl;
+    }
+    const plan = await planRerender(saved, octokit, values['bot-login']);
     console.log(plan.body);
     console.error(
       `Review ${plan.reviewId}${plan.reviewUrl ? ` (${plan.reviewUrl})` : ''}: body ${plan.bodyChanged ? 'changes' : 'unchanged'}, ` +
@@ -421,6 +404,8 @@ async function main(): Promise<void> {
       return;
     }
     await applyRerender(plan, octokit);
+    if (mediaUrl)
+      writeFileSync(join(resolve(dir), 'render.json'), JSON.stringify(saved.render, null, 2));
     console.error('Updated.');
     return;
   }
@@ -464,6 +449,7 @@ async function main(): Promise<void> {
       repoRoot: cwd,
       config,
       outputDir: outDir,
+      mediaDir,
       owner,
       repo,
       prNumber,
@@ -672,6 +658,7 @@ async function main(): Promise<void> {
       review,
       bundle,
       dryRun: values['dry-run'],
+      browserMediaUrl: mediaUrl,
       force: values.full,
       commentId: Number.isFinite(commentId) ? commentId : undefined,
       preset: values.preset ?? config.preset,
@@ -732,6 +719,7 @@ async function main(): Promise<void> {
       repoRoot: cwd,
       config,
       outputDir: effectiveOutDir,
+      mediaDir,
       owner,
       repo,
       prNumber,
@@ -773,6 +761,7 @@ async function main(): Promise<void> {
         review,
         bundle,
         dryRun,
+        browserMediaUrl: hasBrowserMedia(mediaDir) ? mediaUrl : undefined,
         force: values.full,
         preset: config.preset,
         maxInlineComments: config.review.maxInlineComments,
@@ -835,6 +824,7 @@ async function main(): Promise<void> {
       repoRoot: cwd,
       config,
       outputDir: outDir ?? tempOutDir,
+      mediaDir,
       baseSha: refs.baseSha,
       headSha: refs.headSha,
       baseBranch: refs.baseBranch,
@@ -964,6 +954,7 @@ async function main(): Promise<void> {
       workItem,
       statePath: values.state ? resolve(values.state) : config.watch?.statePath,
       outDir: values.out ? resolve(values.out) : undefined,
+      mediaDir,
       config,
       repoRoot: cwd,
       dryRun: values['dry-run'],

@@ -88,6 +88,7 @@ export interface LiveStacks {
   ck?: string[];
   /** CMS sites with the change applied, for the browser mode; they have no base to compare. */
   cmsSites?: Array<{ cms: string; url: string }>;
+  mediaDir?: string;
 }
 
 export interface StageRequest<T> {

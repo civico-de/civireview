@@ -212,6 +212,18 @@ Limits of a standalone watcher process:
   checked: anyone who can comment can make a plain mention skip, or move the start of
   an incremental review. Set `botLogin`; `--full` reviews everything regardless.
 
+### Browser evidence
+
+On public PRs, **View browser evidence** in the review links directly to the GitHub
+Actions artifact after the upload succeeds. Sign in to GitHub to download it. The archive is retained for 30 days. It contains the PNG screenshots
+and WebM recordings captured during that review, labelled by check and side.
+UI specialist recordings include the steps leading up to a failure when
+Playwright finishes writing the video.
+
+For a local run, pass `--browser-media-dir <empty-directory>` to `civireview
+pr`, `local`, or `evidence`. Standalone probe and interactive step videos
+require a CiviKitchen version that supports the corresponding `--video` flag.
+
 With `--out <dir>` every finished review is also saved as
 `<dir>/<owner>-<repo>-<pr>-<comment id>/review.json`, before it is posted. The file
 holds the whole review including the candidates the verifier rejected, which the

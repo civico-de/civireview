@@ -173,9 +173,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "issue_comment" ] || [ "$EVENT_NAME" = "pull_request_review_comment" ]; then
             PARSED=$(bun run .civireview-tool/bin/civireview.ts parse-command --body-env COMMENT_BODY --trigger "$TRIGGER_STR")
-            echo "parsed_json<<__CIVIREVIEW_EOF__" >> "$GITHUB_OUTPUT"
-            echo "$PARSED" >> "$GITHUB_OUTPUT"
-            echo "__CIVIREVIEW_EOF__" >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'parsed_json<<__CIVIREVIEW_EOF__' "$PARSED" '__CIVIREVIEW_EOF__' >> "$GITHUB_OUTPUT"
           else
             echo 'parsed_json={"triggered":true,"flags":{},"question":""}' >> "$GITHUB_OUTPUT"
           fi
@@ -367,6 +365,8 @@ jobs:
   # ============================================================================
   evidence:
     name: Collect Deterministic Evidence
+    outputs:
+      browser_media_url: ${{ steps.browser_media.outputs.artifact-url }}
     needs: authorize
     if: needs.authorize.outputs.authorized == 'true'
     runs-on: ${{ needs.authorize.outputs.is_private == 'true' && inputs.runs_on || 'ubuntu-latest' }}
@@ -446,6 +446,7 @@ jobs:
             --base-sha "$BASE_SHA"
             --head-sha "$HEAD_SHA"
             --out "$PWD/civireview-evidence"
+            --browser-media-dir "$PWD/browser-media"
           )
           if [ "$AB_FLAG" = "true" ]; then ARGS+=(--ab); else ARGS+=(--no-ab); fi
           if [ "$BROWSER_FLAG" = "true" ]; then ARGS+=(--browser); else ARGS+=(--no-browser); fi
@@ -460,6 +461,19 @@ jobs:
             done
           fi
           bun run "$PWD/civireview-tool/bin/civireview.ts" "${ARGS[@]}"
+
+      - name: Upload browser evidence
+        if: needs.authorize.outputs.is_private == 'false'
+        id: browser_media
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-evidence-${{ github.run_attempt }}
+          path: |
+            browser-media/*.png
+            browser-media/*.webm
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: ignore
 
       - name: Upload evidence bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -633,6 +647,7 @@ jobs:
 
       - name: Validate & publish review or in-thread reply
         env:
+          BROWSER_MEDIA_URL: ${{ needs.evidence.outputs.browser_media_url }}
           GITHUB_TOKEN: ${{ github.token }}
           COMMENT_ID: ${{ needs.authorize.outputs.comment_id }}
           IS_REVIEW_REPLY: ${{ needs.authorize.outputs.is_review_reply }}
@@ -652,6 +667,7 @@ jobs:
               --evidence "$PWD/civireview-evidence"
               --preset "$PRESET_VAL"
             )
+            if [ -n "$BROWSER_MEDIA_URL" ]; then ARGS+=(--browser-media-url "$BROWSER_MEDIA_URL"); fi
             if [ -n "$COMMENT_ID" ]; then ARGS+=(--comment-id "$COMMENT_ID"); fi
           fi
           bun run "$PWD/civireview-tool/bin/civireview.ts" "${ARGS[@]}"

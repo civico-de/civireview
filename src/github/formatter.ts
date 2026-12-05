@@ -1,3 +1,4 @@
+import { browserMediaLink } from './browser-media-link.ts';
 import { isConfirmedFinding, standaloneRan, unverifiedRuntimeChecks } from '../engine/findings.ts';
 import { mapFindingsToDiff, type MappedInlineFinding } from '../engine/line-mapper.ts';
 import { buildShortSummary, computeConfidenceScore } from '../engine/pipeline.ts';
@@ -23,6 +24,7 @@ export interface GitHubReviewCommentInput {
 }
 
 export interface FormatReviewOptions {
+  browserMediaUrl?: string;
   preset?: string;
   maxInlineComments?: number;
   triggerCommentId?: number;
@@ -483,6 +485,8 @@ export function formatReviewMarkdown(
 
   // Everything else is folded. Findings outside the diff have no inline comment, so
   // their section is never dropped to fit the size limit.
+  const mediaLink = bundle.pr.isPrivateRepo === false && browserMediaLink(options.browserMediaUrl);
+  if (mediaLink) sections.push(mediaLink);
   const keep = new Set<string>();
   if (allSummaryFindings.length > 0) {
     const outside = details(

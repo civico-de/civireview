@@ -118,6 +118,7 @@ test('each worker passes only its reserved item to the watcher and enforces the 
     expect(args[args.indexOf('--work-item') + 1]).toBe(item);
     expect(args[args.indexOf('--max-budget-usd') + 1]).toBe('1');
     expect(args.includes('--cwd')).toBe(kind === 'review');
+    expect(args.includes('--browser-media-dir')).toBe(kind === 'review');
     expect(args).toContain('--dry-run');
     expect(args).toContain('--no-ab');
     expect(JSON.parse(readFileSync(join(shell.cwd, options.RESULT_PATH), 'utf8'))).toEqual({});

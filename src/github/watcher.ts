@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Octokit } from '@octokit/rest';
 import { AbHarnessError } from '../engine/ab-harness.ts';
 import { BudgetExceededError } from '../engine/budget.ts';
@@ -28,8 +26,8 @@ import {
 } from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
 import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
-import type { EvidenceBundle } from '../evidence/types.ts';
-import { REVIEW_FORMAT, type FormatReviewOptions } from './formatter.ts';
+import { REVIEW_FORMAT } from './formatter.ts';
+import { saveReviewJson } from './rerender.ts';
 import {
   extractAllReviewedMarkers,
   resolveGitHubToken,
@@ -126,6 +124,7 @@ export interface WatcherOptions {
   statePath?: string;
   /** Directory that receives one `review.json` per finished review of a public repository. */
   outDir?: string;
+  mediaDir?: string;
   config: ResolvedCiviReviewConfig;
   repoRoot: string;
   token?: string;
@@ -248,36 +247,6 @@ function buildLightweightReplyConfig(config: ResolvedCiviReviewConfig): Resolved
 // Posted once a mention is given up on a broken A/B harness. No "@": the bot's own comment must not read as a mention.
 export const HARNESS_NOTICE =
   "Review not posted: the test environment could not run the tests on the base or on this PR, so the result would not mean anything. This is on our side, not the PR's. Mention civireview again later to retry.";
-
-/**
- * Writes the review, its evidence and the options it is rendered with to
- * `<outDir>/<owner>-<repo>-<pr>-<commentId>/`: `review.json`, `evidence.json`, `render.json`.
- * Only for a repository known to be public: the directory may be published.
- */
-function saveReviewJson(
-  options: Pick<WatcherOptions, 'outDir' | 'logger'>,
-  mention: WatcherMention,
-  review: unknown,
-  bundle: EvidenceBundle,
-  render: FormatReviewOptions & { format: number },
-): void {
-  const isPrivateRepo = bundle.pr.isPrivateRepo;
-  if (!options.outDir) return;
-  if (isPrivateRepo !== false) {
-    options.logger?.info(
-      `review.json not written for ${mention.repoFullName}#${mention.prNumber}: the repository is not public`,
-    );
-    return;
-  }
-  const dir = join(
-    options.outDir,
-    `${mention.owner}-${mention.repo}-${mention.prNumber}-${mention.commentId}`,
-  );
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'review.json'), JSON.stringify(review, null, 2), 'utf8');
-  writeFileSync(join(dir, 'evidence.json'), JSON.stringify(bundle, null, 2), 'utf8');
-  writeFileSync(join(dir, 'render.json'), JSON.stringify(render, null, 2), 'utf8');
-}
 
 export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPassResult> {
   const allowedAuthors = options.allowedAuthors ?? options.config.watch?.allowedAuthors ?? [];
@@ -742,6 +711,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             prNumber: mention.prNumber,
             githubToken: token,
             incremental: !mention.flags.full,
+            mediaDir: options.mediaDir,
             expectedHeadSha: ci?.headSha,
           });
         options.logger?.info(

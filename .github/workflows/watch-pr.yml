@@ -138,7 +138,9 @@ jobs:
             --repos "$WATCH_REPOS" --trigger "$TRIGGER_STR" --allow-orgs "$ALLOW_ORGS"
             --preset "$PRESET" --effort "$EFFORT" --depth "$DEPTH" --max-budget-usd "$MAX_BUDGET_USD"
             --max-age-minutes "$MAX_AGE_MINUTES" --state "$PWD/$STATE_PATH" --out "$PWD/review-out")
-          if [[ "$WORK_KIND" == review ]]; then ARGS+=(--cwd "$PWD/.target-core"); fi
+          if [[ "$WORK_KIND" == review ]]; then
+            ARGS+=(--cwd "$PWD/.target-core" --browser-media-dir "$PWD/browser-media")
+          fi
           if [[ "$WAIT_FOR_CI" == true ]]; then ARGS+=(--wait-for-ci); fi
           if [[ -n "$BOT_LOGIN" ]]; then ARGS+=(--bot-login "$BOT_LOGIN"); fi
           if [[ -n "$ALLOW_ASSOCIATIONS" ]]; then ARGS+=(--allow-associations "$ALLOW_ASSOCIATIONS"); fi
@@ -146,6 +148,35 @@ jobs:
           if [[ "$AB_ENABLED" == true ]]; then ARGS+=(--ab); else ARGS+=(--no-ab); fi
           if [[ "$DRY_RUN" == true ]]; then ARGS+=(--dry-run); fi
           bun run bin/civireview.ts "${ARGS[@]}" > "$RESULT_PATH"
+
+          if [[ "$WORK_KIND" == review ]]; then
+            saved=$(jq -r '(.repoFullName | sub("/"; "-")) + "-" + (.prNumber|tostring) + "-" + (.commentId|tostring)' <<< "$ITEM")
+            if [[ -f "$PWD/review-out/$saved/render.json" ]]; then
+              echo "saved_review=review-out/$saved" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Upload browser evidence
+        if: steps.work.outputs.saved_review != ''
+        id: browser_media
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-evidence-${{ github.run_attempt }}
+          path: |
+            browser-media/*.png
+            browser-media/*.webm
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: ignore
+
+      - name: Link uploaded media from the published review
+        if: steps.browser_media.outputs.artifact-url != '' && env.DRY_RUN != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.CIVIREVIEW_GITHUB_TOKEN }}
+          SAVED_REVIEW: ${{ steps.work.outputs.saved_review }}
+          MEDIA_URL: ${{ steps.browser_media.outputs.artifact-url }}
+          BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN || 'civireview' }}
+        run: bun run bin/civireview.ts rerender "$SAVED_REVIEW" --bot-login "$BOT_LOGIN" --browser-media-url "$MEDIA_URL" --apply > /dev/null
 
       - name: Write worker receipt
         id: receipt

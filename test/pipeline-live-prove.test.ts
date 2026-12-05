@@ -13,7 +13,13 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
     preset: 'sonnet',
     review: { maxFollowUpRounds: 0 },
   });
-  const seen: Array<{ stage: string; liveTool: boolean; note: boolean; settleRule: boolean }> = [];
+  const seen: Array<{
+    stage: string;
+    liveTool: boolean;
+    note: boolean;
+    settleRule: boolean;
+    mediaDir?: string;
+  }> = [];
   const runner: StageRunner = {
     providers: ['anthropic'],
     supportsLiveStacks: supportsExtraTools,
@@ -21,6 +27,7 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
       seen.push({
         stage: req.stage,
         liveTool: Boolean(req.liveStacks),
+        mediaDir: req.liveStacks?.mediaDir,
         note: req.userPrompt.includes('LIVE INSTANCES'),
         settleRule: req.systemPrompt.includes('SETTLE GAPS LIVE'),
       });
@@ -32,7 +39,7 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
             prKind: 'core-bugfix',
             intent: 'bugfix',
             riskLevel: 'medium',
-            activeLenses: ['correctness'],
+            activeLenses: ['correctness', 'security', 'ui'],
             summaryBullets: ['NOT VERIFIED: the job was not run.'],
             recommendedAbTests: [],
           }),
@@ -42,7 +49,7 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
         return {
           ...base,
           output: req.schema.parse({
-            lens: 'correctness',
+            lens: req.stage.slice('specialist:'.length),
             summary: 'Nothing found.',
             findings: [],
             checkedWithoutFindings: [],
@@ -57,7 +64,9 @@ async function runWith(composeFiles?: { A?: string; B?: string }, supportsExtraT
     filteredPatch: SAMPLE_PATCH,
     config,
     cwd: process.cwd(),
-    ...(composeFiles ? { composeFiles } : {}),
+    ...(composeFiles
+      ? { composeFiles, browser: { ck: ['ck'], cmsSites: [], mediaDir: '/synthetic-media' } }
+      : {}),
     registry: createRunnerRegistry({ anthropic: runner }),
     logger: { info: () => {}, warn: () => {} },
   });
@@ -77,6 +86,14 @@ describe('live instances in the review stages', () => {
     const verifier = seen.find((s) => s.stage === 'verifier');
     expect(specialist).toMatchObject({ liveTool: true, note: true });
     expect(verifier).toMatchObject({ liveTool: true, note: true, settleRule: true });
+    expect(
+      seen.filter((stage) => stage.mediaDir !== undefined).map((stage) => stage.stage),
+    ).toEqual(['specialist:ui']);
+    expect(seen.find((s) => s.stage === 'specialist:security')).toMatchObject({
+      liveTool: true,
+      mediaDir: undefined,
+    });
+    expect(verifier?.mediaDir).toBeUndefined();
     // Triage carries the tool only to share the specialists' tool list.
     expect(seen.find((s) => s.stage === 'triage')).toMatchObject({ liveTool: true, note: false });
   });

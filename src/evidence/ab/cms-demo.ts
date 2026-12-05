@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
+import { collectBrowserMedia } from '../browser-media.ts';
 import type { BrowserConfig } from '../../config/schema.ts';
 import { cmsLabel, cmsScope, type RunnableCms } from '../cms-scope.ts';
 import type { CmsDemoResult, DiffFile } from '../types.ts';
@@ -104,6 +105,7 @@ export async function runCmsDemos(params: {
   ckCommand: string[];
   patchFile: string;
   outRoot: string;
+  mediaDir?: string;
   cms: RunnableCms[];
   routes: string[];
   /** Filled with the sites left running, for stages that drive a browser on them. */
@@ -127,6 +129,7 @@ export async function runCmsDemos(params: {
       ],
       { timeoutMs: DEMO_TIMEOUT_MS },
     );
+    if (params.mediaDir) await collectDemoRecordings(out, cms, params.mediaDir);
     const outcome = parseCmsDemoOutcome(cms, params.routes, res);
     const project = cmsDemoProject(params.patchFile, cms);
     const keptUrl = /^ck demo: kept .+ at (http:\/\/localhost:\d+) /m.exec(
@@ -158,6 +161,7 @@ export async function runCmsDemosForDiff(params: {
   headSha: string;
   workDir: string;
   outRoot: string;
+  mediaDir?: string;
   diffFiles: DiffFile[];
   browserConfig: BrowserConfig;
   notVerified: string[];
@@ -184,9 +188,15 @@ export async function runCmsDemosForDiff(params: {
     ckCommand: params.ckCommand,
     patchFile,
     outRoot: params.outRoot,
+    mediaDir: params.mediaDir,
     cms: wanted.slice(0, MAX_CMS_DEMOS),
     ...(params.kept ? { kept: params.kept } : {}),
     // `ck demo` loads every route on the base too: only routes every release has.
     routes: [...CMS_SMOKE_ROUTES],
   });
+}
+
+export async function collectDemoRecordings(out: string, cms: string, mediaDir: string) {
+  await collectBrowserMedia(out, `${cms}-before.webm`, mediaDir, `demo-${cms}-base.webm`);
+  await collectBrowserMedia(out, `${cms}-after.webm`, mediaDir, `demo-${cms}-pr.webm`);
 }

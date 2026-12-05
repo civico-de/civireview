@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { collectBrowserMedia } from '../evidence/browser-media.ts';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { validateLocalhostUrl, type ExecFn } from '../evidence/civikitchen-ab.ts';
@@ -24,6 +25,7 @@ export interface CreateLiveProbeToolOptions {
   stepsDir?: string;
   /** CMS sites with the change applied, offered to the browser mode by name. */
   cmsSites?: Array<{ cms: string; url: string }>;
+  mediaDir?: string;
 }
 
 const DEFAULT_EXEC_TIMEOUT_S = 60;
@@ -185,21 +187,38 @@ export function createLiveProbeTool(options: CreateLiveProbeToolOptions): ToolSe
   ) => {
     if (!ck || !site) return { ran: false, error: 'This site has no browser access.' };
     const timeoutSeconds = Math.min(requestedSeconds, maxStepsSeconds);
-    const res = await execFn(
-      [
-        ...ck,
-        'steps',
-        site,
-        module,
-        '--cms',
-        cms,
-        '--phase',
-        phase,
-        '--timeout',
-        String(timeoutSeconds),
-      ],
-      { timeoutMs: (timeoutSeconds + BROWSER_OVERHEAD_S) * 1000 },
-    );
+    const dir = dirname(module);
+    const side = phase === 'before' ? 'base' : 'pr';
+    const name = `investigate-${basename(dir)}-${cms}-${side}.webm`;
+    const args = [
+      ...ck,
+      'steps',
+      site,
+      module,
+      '--cms',
+      cms,
+      '--phase',
+      phase,
+      '--timeout',
+      String(timeoutSeconds),
+    ];
+    const opts = { timeoutMs: (timeoutSeconds + BROWSER_OVERHEAD_S) * 1000 };
+    let res;
+    let recording;
+    if (options.mediaDir) {
+      res = await execFn([...args, '--video', join(dir, name)], opts);
+      if (
+        res.exitCode !== 0 &&
+        !parseBrowserReport(res.stdout) &&
+        /unknown option --video\b/i.test(res.stderr)
+      ) {
+        res = await execFn(args, opts);
+        recording = 'This version of ck steps does not support video.';
+      } else {
+        const path = await collectBrowserMedia(dir, name, options.mediaDir, name);
+        if (path) recording = name;
+      }
+    } else res = await execFn(args, opts);
     const report = parseBrowserReport(res.stdout);
     if (!report) {
       // The steps never ran: no login, no browser, a launcher without the command.
@@ -208,7 +227,7 @@ export function createLiveProbeTool(options: CreateLiveProbeToolOptions): ToolSe
         error: truncateText(res.stderr.trim() || `ck steps gave no report (exit ${res.exitCode})`),
       };
     }
-    return { ran: true, ...report };
+    return { ran: true, ...report, ...(recording ? { recording } : {}) };
   };
 
   const execIn = async (side: 'A' | 'B', argv: string[], timeoutSeconds: number) => {
@@ -431,6 +450,7 @@ export function liveProbeTool(stacks: LiveStacks): ToolSet {
     composeFileB: stacks.composeFiles.B,
     maxExecSeconds: stacks.maxExecSeconds,
     ...(stacks.ck ? { ck: stacks.ck } : {}),
+    mediaDir: stacks.mediaDir,
     ...(stacks.cmsSites ? { cmsSites: stacks.cmsSites } : {}),
   });
 }
@@ -460,7 +480,7 @@ export function createStageLiveTools(options: {
   /** The `ck` launcher, for the browser mode. */
   ck?: string[];
   cmsSites?: Array<{ cms: string; url: string }>;
-}): (model: string) => { stacks?: LiveStacks; note: string } {
+}): (model: string, mediaDir?: string) => { stacks?: LiveStacks; note: string } {
   const { A, B } = options.composeFiles ?? {};
   const stacks: LiveStacks | undefined =
     options.enabled && A && B && existsSync(A) && existsSync(B)
@@ -485,8 +505,11 @@ export function createStageLiveTools(options: {
     canBrowse && stacks?.cmsSites?.length
       ? liveCmsNote(stacks.cmsSites.map((site) => site.cms))
       : '';
-  return (model) =>
+  return (model, mediaDir) =>
     stacks && options.registry.get(parseModelSpec(model).provider)?.supportsLiveStacks
-      ? { stacks, note: LIVE_INSTANCE_NOTE + (browser ? LIVE_BROWSER_NOTE : '') + cmsNote }
+      ? {
+          stacks: mediaDir && canBrowse ? { ...stacks, mediaDir } : stacks,
+          note: LIVE_INSTANCE_NOTE + (browser ? LIVE_BROWSER_NOTE : '') + cmsNote,
+        }
       : { note: '' };
 }

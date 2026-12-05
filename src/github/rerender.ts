@@ -1,11 +1,16 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { computeFinalVerdict } from '../engine/findings.ts';
 import { FinalReviewSchema, type FinalReview } from '../engine/schemas.ts';
 import { extractAllReviewedMarkers, fetchAllPages } from '../evidence/github.ts';
 import { EvidenceBundleSchema, type EvidenceBundle } from '../evidence/types.ts';
-import { formatReviewMarkdown, type GitHubReviewCommentInput } from './formatter.ts';
+import type { WatcherMention } from './watcher-auth.ts';
+import {
+  formatReviewMarkdown,
+  type FormatReviewOptions,
+  type GitHubReviewCommentInput,
+} from './formatter.ts';
 import {
   appendFallbackCommentsToSummary,
   COLLAPSED_RE,
@@ -14,6 +19,36 @@ import {
   type PublisherOctokit,
 } from './publisher.ts';
 
+/**
+ * Writes the review, its evidence and the options it is rendered with to
+ * `<outDir>/<owner>-<repo>-<pr>-<commentId>/`: `review.json`, `evidence.json`, `render.json`.
+ * Only for a repository known to be public: the directory may be published.
+ */
+export function saveReviewJson(
+  options: { outDir?: string; logger?: { info?(message: string): void } },
+  mention: WatcherMention,
+  review: unknown,
+  bundle: EvidenceBundle,
+  render: FormatReviewOptions & { format: number },
+): void {
+  const isPrivateRepo = bundle.pr.isPrivateRepo;
+  if (!options.outDir) return;
+  if (isPrivateRepo !== false) {
+    options.logger?.info?.(
+      `review.json not written for ${mention.repoFullName}#${mention.prNumber}: the repository is not public`,
+    );
+    return;
+  }
+  const dir = join(
+    options.outDir,
+    `${mention.owner}-${mention.repo}-${mention.prNumber}-${mention.commentId}`,
+  );
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'review.json'), JSON.stringify(review, null, 2), 'utf8');
+  writeFileSync(join(dir, 'evidence.json'), JSON.stringify(bundle, null, 2), 'utf8');
+  writeFileSync(join(dir, 'render.json'), JSON.stringify(render, null, 2), 'utf8');
+}
+
 /** The render options the watcher saves beside a review as `render.json`. */
 export const RenderOptionsSchema = z.object({
   format: z.number().int(),
@@ -21,6 +56,7 @@ export const RenderOptionsSchema = z.object({
   maxInlineComments: z.number().int().optional(),
   triggerCommentId: z.number().int().optional(),
   mentionUsers: z.boolean().optional(),
+  browserMediaUrl: z.string().optional(),
 });
 export type RenderOptions = z.infer<typeof RenderOptionsSchema>;
 
@@ -118,6 +154,7 @@ export async function planRerender(
     maxInlineComments: render.maxInlineComments,
     triggerCommentId: render.triggerCommentId,
     mentionUsers: render.mentionUsers,
+    browserMediaUrl: render.browserMediaUrl,
   });
 
   const reviews = await fetchAllPages((page) =>

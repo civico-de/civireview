@@ -163,6 +163,16 @@ export const BrowserDiffReportSchema = z.object({
   new_a11y_violations: z.array(z.unknown()).default([]),
   render_regressions: z.array(z.unknown()).default([]),
   screenshots: z.array(BrowserDiffScreenshotSchema).default([]),
+  videos: z
+    .array(
+      z.object({
+        route: z.string(),
+        mode: z.string().default('authenticated'),
+        basePath: z.string().nullish(),
+        headPath: z.string().nullish(),
+      }),
+    )
+    .optional(),
   risk_flags: z.array(z.record(z.string(), z.unknown())).default([]),
   counts: z.record(z.string(), z.unknown()).optional(),
   error: z.string().optional(),

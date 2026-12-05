@@ -23,6 +23,28 @@ function splitAtFirstDetails(body: string): [string, string] {
 }
 
 describe('formatter & publisher', () => {
+  test('public review links its own browser artifact only when supplied', () => {
+    const bundle = makeSampleBundle();
+    const review = makeSampleReview();
+    const browserMediaUrl = 'https://github.com/example/reviews/actions/runs/42/artifacts/100';
+    bundle.pr.isPrivateRepo = false;
+    expect(formatReviewMarkdown(review, bundle, { browserMediaUrl }).summaryBody).toContain(
+      `[View browser evidence](${browserMediaUrl})`,
+    );
+    expect(formatReviewMarkdown(review, bundle).summaryBody).not.toContain('View browser evidence');
+    review.verificationMatrix[0]!.detail = 'x'.repeat(65_000);
+    expect(formatReviewMarkdown(review, bundle, { browserMediaUrl }).summaryBody).toContain(
+      browserMediaUrl,
+    );
+    expect(() =>
+      formatReviewMarkdown(review, bundle, { browserMediaUrl: 'https://example.org/' }),
+    ).toThrow('artifact');
+    bundle.pr.isPrivateRepo = true;
+    expect(formatReviewMarkdown(review, bundle, { browserMediaUrl }).summaryBody).not.toContain(
+      'View browser evidence',
+    );
+  });
+
   test('formatReviewMarkdown names the profile next to the kind', () => {
     const bundle = makeSampleBundle();
     expect(formatReviewMarkdown(makeSampleReview(), bundle).summaryBody).toContain(

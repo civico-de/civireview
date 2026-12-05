@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Public PR reviews link to a GitHub Actions artifact containing the captured
+  browser screenshots and recordings. Files identify the check and the base
+  or PR side. Local runs can save them with `--browser-media-dir`.
+
 - **`watch --check-only` shows what the notifications poll returned**: `notifications.byReason` lists the pull requests of the watched repositories that the bot was notified about, per reason, and `notModified` tells a 304, so a mention that was not picked up can be traced.
 - **Effort per stage in a saved review**: `tokenUsage.byStage[].effort` in `review.json` names the reasoning effort each stage ran at.
 - **Token use per request in a saved review**: each stage in `review.json` lists the cache reads, cache writes and output tokens of every request (`stepUsage`), the size of its prompt parts (`promptChars`) and the full size of each tool result (`toolUses[].outputChars`). The `[stage]` log line shows the first request's cache use as `first_step=read …/write …`.

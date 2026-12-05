@@ -94,6 +94,24 @@ describe('rerender', () => {
     expect(String(writes[1]!.body)).toContain('<summary>Evidence');
   });
 
+  test('attaches an uploaded artifact to the matching review without changing inline comments', async () => {
+    const s = saved();
+    s.bundle.pr.isPrivateRepo = false;
+    const formatted = formatReviewMarkdown(s.review, s.bundle, s.render);
+    const { octokit, writes } = mockOctokit(
+      [oldReview(formatted.summaryBody)],
+      [oldInline(formatted.inlineComments[0]!.body)],
+    );
+    const artifact = 'https://github.com/example/reviews/actions/runs/42/artifacts/100';
+    s.render.browserMediaUrl = artifact;
+    const plan = await planRerender(s, octokit, 'civireview');
+    await applyRerender(plan, octokit);
+    expect(plan.comments).toHaveLength(0);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.id).toBe('PRR_10');
+    expect(writes[0]?.body).toContain(`[View browser evidence](${artifact})`);
+  });
+
   test('an unchanged review writes nothing', async () => {
     const s = saved();
     const formatted = formatReviewMarkdown(s.review, s.bundle, {

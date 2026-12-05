@@ -98,7 +98,7 @@ export interface RunReviewPipelineOptions {
   liveUrls?: { A?: string; B?: string };
   composeFiles?: { A?: string; B?: string };
   /** The `ck` launcher that has `ck steps`, and the CMS sites kept with the change applied. */
-  browser?: { ck: string[]; cmsSites: Array<{ cms: string; url: string }> };
+  browser?: { ck: string[]; cmsSites: Array<{ cms: string; url: string }>; mediaDir?: string };
   /** Filled stage by stage, so a caller can read the cost of a review that threw. */
   usage?: TokenUsageTotals;
 }
@@ -549,7 +549,7 @@ async function executeReviewPipeline(
     const model = config.models.specialists[lens];
     const prompt = buildSpecialistPrompt(lens, bundle, triage);
     const isUi = lens === 'ui';
-    const live = liveFor(model);
+    const live = liveFor(model, isUi ? options.browser?.mediaDir : undefined);
     const stageName = `specialist:${lens}`;
     assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
     const res = await runStage(
@@ -755,7 +755,7 @@ async function executeReviewPipeline(
           `\nReason: ${lead.reason}${targetPathsNote}` +
           `\nFocus ONLY on this specific lead. Do not repeat previously checked findings unless you have new evidence.`;
         const isUi = lead.lens === 'ui';
-        const live = liveFor(model);
+        const live = liveFor(model, isUi ? options.browser?.mediaDir : undefined);
         const stageName = `specialist:${lead.lens}:followup-${round}`;
         assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
         const res = await runStage(

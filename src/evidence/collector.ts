@@ -20,6 +20,7 @@ export interface CollectEvidenceOptions {
   repoRoot: string;
   config: ResolvedCiviReviewConfig;
   outputDir?: string;
+  mediaDir?: string;
   // GitHub PR mode:
   owner?: string;
   repo?: string;
@@ -166,6 +167,8 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
       reviewConfig: config.review,
       prBody: pr.body,
       outputDir: options.outputDir,
+      mediaDir:
+        options.prNumber !== undefined && pr.isPrivateRepo !== false ? undefined : options.mediaDir,
       execFn: options.execFn,
     }),
     options.owner && options.repo && options.prNumber !== undefined

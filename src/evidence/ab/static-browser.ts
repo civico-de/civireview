@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { collectBrowserMedia } from '../browser-media.ts';
 import {
   isCheckEnabled,
   type AbConfig,
@@ -372,6 +373,7 @@ export interface StandaloneBrowserContext {
   workDir: string;
   outRoot: string;
   outputDir?: string;
+  mediaDir?: string;
   repoInfo: RepoInfo;
   worktreeA: string;
   worktreeB: string;
@@ -394,6 +396,11 @@ export interface StandaloneBrowserContext {
   keptUrls?: { A?: string; B?: string };
   keptComposeFiles?: { A?: string; B?: string };
   notVerified: string[];
+}
+
+function browserCaptureName(route: string, mode: string, idx: number) {
+  const slug = (route + '-' + mode).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 100);
+  return `standalone-${String(idx + 1).padStart(2, '0')}-${slug}`;
 }
 
 export interface StandaloneBrowserResult {
@@ -466,6 +473,7 @@ export async function runStandaloneBrowserAb(
   const surfaceDiffPath = join(subOut, 'surface-diff.json');
 
   const browserAbName = buildCkAbName(ctx.workDir, 'browser-ab');
+  let recordVideo = Boolean(ctx.mediaDir && hasRoutes);
   const buildBrowserArgs = (withName: boolean): string[] => [
     ...ctx.ckCommand,
     'ab',
@@ -481,23 +489,37 @@ export async function runStandaloneBrowserAb(
     ...routes.pages.flatMap((p) => ['--page', p]),
     ...routes.anonymousPages.flatMap((p) => ['--anon-page', p]),
     ...(!a11yEnabled ? ['--no-a11y'] : []),
+    ...(recordVideo ? ['--video'] : []),
     '--expose',
     ...(ctx.keepLive ? ['--keep'] : []),
     '--',
     ...setupCommand,
   ];
 
-  let browserRes = await ctx.execFn(buildBrowserArgs(true), {
-    timeoutMs: 300_000,
-  });
-  if (
-    !existsSync(jsonReportPath) &&
-    !existsSync(browserDiffPath) &&
-    isUnsupportedCkFlagError(browserRes.exitCode, browserRes.stdout, browserRes.stderr, /--name/i)
-  ) {
-    browserRes = await ctx.execFn(buildBrowserArgs(false), {
-      timeoutMs: 300_000,
-    });
+  let withName = true;
+  let browserRes;
+  while (true) {
+    browserRes = await ctx.execFn(buildBrowserArgs(withName), { timeoutMs: 300_000 });
+    if (existsSync(jsonReportPath) || existsSync(browserDiffPath)) break;
+    if (
+      recordVideo &&
+      isUnsupportedCkFlagError(
+        browserRes.exitCode,
+        browserRes.stdout,
+        browserRes.stderr,
+        /unknown option --video\b/i,
+      )
+    ) {
+      recordVideo = false;
+      ctx.notVerified.push(
+        'This version of ck ab cannot record browser video; screenshots are available when captured.',
+      );
+    } else if (
+      withName &&
+      isUnsupportedCkFlagError(browserRes.exitCode, browserRes.stdout, browserRes.stderr, /--name/i)
+    ) {
+      withName = false;
+    } else break;
   }
 
   if (
@@ -628,34 +650,54 @@ export async function runStandaloneBrowserAb(
   } else if (browserDiff) {
     const destScreenshotsDir = ctx.outputDir ? join(ctx.outputDir, 'screenshots') : undefined;
 
-    const copiedScreenshots = browserDiff.screenshots.map((shot, idx) => {
-      const slug = shot.route
-        .replace(/[^a-zA-Z0-9_-]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 48);
-      const prefix = `${String(idx + 1).padStart(2, '0')}-${slug || 'page'}-${shot.mode}`;
-      const beforeRaw = shot.before ?? undefined;
-      const afterRaw = shot.after ?? undefined;
-      const before = destScreenshotsDir
-        ? (copyScreenshotIfSafe(
-            beforeRaw,
-            subOut,
-            ctx.workDir,
-            destScreenshotsDir,
-            `${prefix}-before`,
-          ) ?? beforeRaw)
-        : beforeRaw;
-      const after = destScreenshotsDir
-        ? (copyScreenshotIfSafe(
-            afterRaw,
-            subOut,
-            ctx.workDir,
-            destScreenshotsDir,
-            `${prefix}-after`,
-          ) ?? afterRaw)
-        : afterRaw;
-      return { ...shot, before, after };
-    });
+    const mediaDir = ctx.mediaDir;
+    const copiedScreenshots = await Promise.all(
+      browserDiff.screenshots.map(async (shot, idx) => {
+        const prefix = browserCaptureName(shot.route, shot.mode, idx);
+        const copy = async (raw: string | null | undefined, side: 'base' | 'pr') => {
+          if (!raw) return;
+          if (mediaDir) {
+            const input = raw === basename(raw) ? join('screenshots', raw) : raw;
+            const name = `${prefix}-${side}.png`;
+            const screenshot = await collectBrowserMedia(subOut, input, mediaDir, name);
+            if (!screenshot || !destScreenshotsDir) return screenshot;
+            return collectBrowserMedia(mediaDir, name, destScreenshotsDir, name);
+          }
+          if (destScreenshotsDir)
+            return copyScreenshotIfSafe(
+              raw,
+              subOut,
+              ctx.workDir,
+              destScreenshotsDir,
+              `${prefix}-${side}`,
+            );
+          return raw;
+        };
+        return {
+          ...shot,
+          before: await copy(shot.before, 'base'),
+          after: await copy(shot.after, 'pr'),
+        };
+      }),
+    );
+    const videos =
+      mediaDir && browserDiff.videos
+        ? await Promise.all(
+            browserDiff.videos.map(async (video, idx) => {
+              const prefix = browserCaptureName(video.route, video.mode, idx);
+              const capture = async (raw: string | null | undefined, side: 'base' | 'pr') => {
+                const name = `${prefix}-${side}.webm`;
+                const saved = await collectBrowserMedia(subOut, raw, mediaDir, name);
+                return saved ? name : undefined;
+              };
+              return {
+                ...video,
+                basePath: await capture(video.basePath, 'base'),
+                headPath: await capture(video.headPath, 'pr'),
+              };
+            }),
+          )
+        : undefined;
 
     browserDiff = {
       ...browserDiff,
@@ -665,6 +707,7 @@ export async function runStandaloneBrowserAb(
           ? browserDiff.probedAnonymousRoutes
           : routes.anonymousPages,
       screenshots: copiedScreenshots,
+      ...(videos ? { videos } : {}),
       ...(routes.usedFallback || routes.contextOnly ? { smokeOnly: true } : {}),
       ...(keptUrls ? { urls: keptUrls } : {}),
     };
