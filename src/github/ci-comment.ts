@@ -17,19 +17,40 @@ export function ciMarker(head: string, failure: string, unconfirmed = false) {
   return `<!-- civireview:${unconfirmed ? 'ci-retry' : 'ci'} ${head} ${failure} -->`;
 }
 
-export function hasCiMarker(
-  comments: Array<{ body?: string | null; user?: { login?: string } | null }> | undefined,
+export function findCiComment(
+  comments:
+    | Array<{ id: number; body?: string | null; user?: { login?: string } | null }>
+    | undefined,
   login: string | undefined,
   marker: string,
+  alternate?: string,
 ) {
-  return Boolean(
-    login &&
-    comments?.some(
-      (comment) =>
-        comment.user?.login?.toLowerCase() === login.toLowerCase() &&
-        comment.body?.trimEnd().endsWith(marker),
-    ),
+  if (!login) return;
+  for (const suffix of [marker, alternate]) {
+    if (!suffix) continue;
+    const comment = comments?.find(
+      (c) =>
+        c.user?.login?.toLowerCase() === login.toLowerCase() && c.body?.trimEnd().endsWith(suffix),
+    );
+    if (comment) return comment;
+  }
+}
+
+export function retriageBody(
+  body: string,
+  existing: string | null | undefined,
+  request: string,
+  marker: string,
+) {
+  const end = existing?.trimEnd().split('\n').at(-1) ?? marker;
+  return body.slice(0, body.lastIndexOf('<!-- civireview:ci ')) + request + '\n' + end;
+}
+
+export function hasRetriaged(body: string | null | undefined, commentId: number) {
+  const receipt = body?.match(
+    /<!-- civireview:retriage (\d+) -->\n<!-- civireview:ci(?:-retry)? [^\n]+ -->\s*$/,
   );
+  return Boolean(receipt && Number(receipt[1]) >= commentId);
 }
 
 export function ciCommentBody(
@@ -59,6 +80,7 @@ export async function applyCiAction({
   ciKey,
   failureId,
   retry,
+  updateCommentId,
   body,
   mention,
   octokit,
@@ -68,6 +90,7 @@ export async function applyCiAction({
   ciKey: string;
   failureId: string;
   retry?: () => Promise<void>;
+  updateCommentId?: number;
   body: string;
   mention: WatcherMention;
   octokit: WatcherOctokit;
@@ -87,7 +110,15 @@ export async function applyCiAction({
   if (retry) remember(true);
   try {
     if (retry) await retry();
-    else
+    else if (updateCommentId !== undefined) {
+      if (!octokit.rest.issues.updateComment) throw new Error('Cannot update the CI comment');
+      await octokit.rest.issues.updateComment({
+        owner: mention.owner,
+        repo: mention.repo,
+        comment_id: updateCommentId,
+        body,
+      });
+    } else
       await octokit.rest.issues.createComment({
         owner: mention.owner,
         repo: mention.repo,
@@ -102,5 +133,5 @@ export async function applyCiAction({
     }
     throw error;
   }
-  remember();
+  remember(Boolean(previous?.retryUnconfirmed && !retry));
 }

@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { loadConfig } from '../src/config/loader.ts';
 import type { CiStatusReport } from '../src/evidence/types.ts';
 import type { HeadCi } from '../src/github/ci-status.ts';
-import { loadSeenState, runWatcherOnce, type WatcherOctokit } from '../src/github/watcher.ts';
+import {
+  loadSeenState,
+  runWatcherOnce,
+  type WatcherOctokit,
+  type WatcherOptions,
+} from '../src/github/watcher.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -16,10 +21,12 @@ const failureReason = 'ContactTest::testLookup failed while exercising the chang
 const firstHead = '1'.repeat(40);
 const nextHead = '2'.repeat(40);
 
-function setup(classification: 'relevant' | 'unknown' | 'flaky') {
+function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand = '@civireview') {
   const dir = mkdtempSync(join(tmpdir(), 'civireview-ci-triage-'));
   dirs.push(dir);
   const notices: string[] = [];
+  const edits: number[] = [];
+  const comments = [{ id: 100, body: initialCommand, user: { login: 'maint' } }];
   const retried: string[] = [];
   const triaged: string[] = [];
   const reviews: string[] = [];
@@ -44,10 +51,15 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky') {
         async listCommentsForRepo() {
           return { data: [] };
         },
+        async getComment({ comment_id }) {
+          const comment = comments.find((c) => c.id === comment_id);
+          if (!comment) throw Object.assign(new Error('Comment missing'), { status: 404 });
+          return { data: comment };
+        },
         async listComments() {
           return {
             data: [
-              { id: 100, body: '@civireview', user: { login: 'maint' } },
+              ...comments,
               ...notices.map((body, index) => ({
                 id: index + 101,
                 body,
@@ -55,6 +67,11 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky') {
               })),
             ],
           };
+        },
+        async updateComment({ comment_id, body }: { comment_id: number; body: string }) {
+          edits.push(comment_id);
+          notices[comment_id - 101] = body;
+          return {};
         },
         async createComment({ body }) {
           notices.push(body);
@@ -111,7 +128,9 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky') {
       },
     },
   };
-  const pass = (options: { checkOnly?: boolean; dryRun?: boolean } = {}) =>
+  const pass = (
+    options: Pick<WatcherOptions, 'checkOnly' | 'dryRun' | 'planWork' | 'workItem'> = {},
+  ) =>
     runWatcherOnce({
       mode: 'notifications',
       repos: ['civicrm/civicrm-core'],
@@ -183,6 +202,11 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky') {
       triageUnavailable = value;
     },
     notices,
+    edits,
+    comments,
+    setClassification(value: typeof classification) {
+      classification = value;
+    },
     retried,
     triaged,
     reviews,
@@ -333,4 +357,100 @@ test('a posted assessment survives loss of the local state without repeating the
   run.setState('success');
   await run.pass();
   expect(run.reviews).toEqual([firstHead]);
+});
+
+test('retriage edits the existing assessment once and leaves the original review waiting for green', async () => {
+  const run = setup('unknown');
+  await run.pass();
+  expect(run.notices[0]).toContain('do not establish');
+
+  // A copied marker has no authority over the bot's own assessment.
+  run.comments.push({ id: 190, body: run.notices[0]!, user: { login: 'someone' } });
+  run.comments.push({ id: 200, body: '@civireview retriage', user: { login: 'maint' } });
+  run.setClassification('flaky');
+  const plan = await run.pass({ planWork: true });
+  expect(plan.work.map(({ kind, commentId }) => [kind, commentId])).toEqual([['triage', 200]]);
+  const worker = await run.pass({ workItem: plan.work[0]! });
+  expect(worker.outcome?.drained).toBe(true);
+  await run.pass();
+  expect(run.triaged).toHaveLength(2);
+  expect(run.edits).toEqual([101]);
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain('intermittent');
+  expect(run.retried).toEqual([]);
+  expect(run.reviews).toEqual([]);
+
+  run.setState('success');
+  await run.pass();
+  expect(run.reviews).toEqual([firstHead]);
+});
+
+test('a standalone retriage request on green CI never starts a full review', async () => {
+  const run = setup('relevant', '@civireview retriage');
+  run.setState('success');
+  await run.pass();
+  await run.pass();
+  expect(run.reviews).toEqual([]);
+  expect(run.triaged).toEqual([]);
+  expect(run.retried).toEqual([]);
+});
+
+test('a retriage worker recovers its completed edit from the PR after local state loss', async () => {
+  const run = setup('unknown');
+  await run.pass();
+  run.comments.push({ id: 200, body: '@civireview retriage', user: { login: 'maint' } });
+  run.setClassification('relevant');
+  const [workItem] = (await run.pass({ planWork: true })).work;
+  expect(workItem?.kind).toBe('triage');
+  await run.pass({ workItem: workItem! });
+  run.forgetWorkerState();
+  const recovered = await run.pass({ workItem: workItem! });
+  expect(recovered.outcome?.drained).toBe(true);
+  expect(run.edits).toEqual([101]);
+  expect(run.triaged).toHaveLength(2);
+  expect(run.notices).toHaveLength(1);
+});
+
+test('three retriage errors drain only that request and preserve the ordinary CI queue', async () => {
+  const run = setup('unknown');
+  await run.pass();
+  run.comments.push({ id: 200, body: '@civireview retriage', user: { login: 'maint' } });
+  const [workItem] = (await run.pass({ planWork: true })).work;
+  expect(workItem?.kind).toBe('triage');
+  run.disableTriage();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const result = await run.pass({ workItem: workItem! });
+    expect(result.failed).toHaveLength(1);
+    expect(result.outcome?.drained).toBe(attempt === 3);
+  }
+  expect((await run.pass({ planWork: true })).work).toEqual([]);
+  expect(run.notices).toHaveLength(1);
+  expect(run.edits).toEqual([]);
+  expect(run.retried).toEqual([]);
+  run.setState('success');
+  await run.pass();
+  expect(run.reviews).toEqual([firstHead]);
+});
+
+test('retriage updates an unconfirmed retry notice after its pending flag was cleared', async () => {
+  const run = setup('flaky');
+  run.timeoutPost();
+  expect((await run.pass()).failed).toHaveLength(1);
+  await run.pass();
+  expect(run.notices[0]).toContain('could not confirm');
+  expect(run.persisted().ciActions?.['civicrm/civicrm-core#123@' + firstHead]).toEqual({
+    failureId: 'failure-1',
+    retried: true,
+  });
+
+  run.comments.push({ id: 200, body: '@civireview retriage', user: { login: 'maint' } });
+  const [workItem] = (await run.pass({ planWork: true })).work;
+  expect(workItem?.kind).toBe('triage');
+  expect((await run.pass({ workItem: workItem! })).outcome?.drained).toBe(true);
+  await run.pass();
+  expect(run.triaged).toHaveLength(2);
+  expect(run.edits).toEqual([101]);
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain('intermittent');
+  expect(run.retried).toEqual([]);
 });

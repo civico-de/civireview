@@ -11,6 +11,13 @@ import {
   type PrCommentsCacheEntry,
 } from './watcher-sources.ts';
 
+export function completeCiRequest(state: SeenState, key: string, seenKeys: Set<string>) {
+  seenKeys.add(key);
+  state.seenCommentKeys.push(key);
+  if (state.ciQueue) delete state.ciQueue[key];
+  if (state.failedAttempts) delete state.failedAttempts[key];
+}
+
 export function rememberCiMention(
   state: SeenState,
   mention: Pick<

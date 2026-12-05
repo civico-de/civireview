@@ -468,3 +468,32 @@ export async function pollNotificationMentions(options: PollNotificationsOptions
     summary: { notModified: false, byReason },
   };
 }
+
+export async function addEyesReaction(
+  octokit: WatcherOctokit,
+  mention: WatcherMention,
+): Promise<void> {
+  if (!octokit.rest.reactions) return;
+  try {
+    if (
+      mention.commentKind === 'review_comment' &&
+      octokit.rest.reactions.createForPullRequestReviewComment
+    ) {
+      await octokit.rest.reactions.createForPullRequestReviewComment({
+        owner: mention.owner,
+        repo: mention.repo,
+        comment_id: mention.commentId,
+        content: 'eyes',
+      });
+    } else {
+      await octokit.rest.reactions.createForIssueComment({
+        owner: mention.owner,
+        repo: mention.repo,
+        comment_id: mention.commentId,
+        content: 'eyes',
+      });
+    }
+  } catch {
+    // Ignore reaction errors
+  }
+}

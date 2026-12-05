@@ -8,7 +8,7 @@ import { resolveModels } from '../config/loader.ts';
 import type { AuthorAssociation, ResolvedCiviReviewConfig } from '../config/schema.ts';
 import { runReviewPipeline, runThreadReply } from '../engine/pipeline.ts';
 import { fetchJenkinsStatus } from '../evidence/jenkins.ts';
-import { rememberCiMention } from './ci-queue.ts';
+import { completeCiRequest, rememberCiMention } from './ci-queue.ts';
 import {
   discoverWork,
   readyWorkItem,
@@ -17,7 +17,15 @@ import {
   type WorkOutcome,
 } from './watch-work.ts';
 import { readHeadCi } from './ci-status.ts';
-import { ciCommentBody, fetchCiPatch, applyCiAction, ciMarker, hasCiMarker } from './ci-comment.ts';
+import {
+  ciCommentBody,
+  fetchCiPatch,
+  applyCiAction,
+  ciMarker,
+  findCiComment,
+  hasRetriaged,
+  retriageBody,
+} from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
 import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
@@ -51,6 +59,8 @@ import {
   type WatcherRunRecord,
 } from './watcher-auth.ts';
 import {
+  addEyesReaction,
+  fetchPagedIssueComments,
   pollNotificationMentions,
   pollSearchMentions,
   type NotificationPollSummary,
@@ -239,35 +249,6 @@ function buildLightweightReplyConfig(config: ResolvedCiviReviewConfig): Resolved
 export const HARNESS_NOTICE =
   "Review not posted: the test environment could not run the tests on the base or on this PR, so the result would not mean anything. This is on our side, not the PR's. Mention civireview again later to retry.";
 
-async function addEyesReaction(octokit: WatcherOctokit, mention: WatcherMention): Promise<void> {
-  if (!octokit.rest.reactions) return;
-  try {
-    if (
-      mention.commentKind === 'review_comment' &&
-      octokit.rest.reactions.createForPullRequestReviewComment
-    ) {
-      await octokit.rest.reactions.createForPullRequestReviewComment({
-        owner: mention.owner,
-        repo: mention.repo,
-        comment_id: mention.commentId,
-        content: 'eyes',
-      });
-    } else {
-      await octokit.rest.reactions.createForIssueComment({
-        owner: mention.owner,
-        repo: mention.repo,
-        comment_id: mention.commentId,
-        content: 'eyes',
-      });
-    }
-  } catch {
-    // Ignore reaction errors
-  }
-}
-
-/**
- * Executes a single poll-and-review pass for `civireview watch`.
- */
 /**
  * Writes the review, its evidence and the options it is rendered with to
  * `<outDir>/<owner>-<repo>-<pr>-<commentId>/`: `review.json`, `evidence.json`, `render.json`.
@@ -394,6 +375,14 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     const cachedComments = prCommentsCache.get(prCacheKey);
     const isThreadReply = isInlineThreadReplyMention(mention);
 
+    const retriage =
+      mention.commentKind === 'issue_comment' &&
+      mention.body.trim().toLowerCase() === trigger.toLowerCase() + ' retriage';
+    const finishRetriage = () => {
+      completeCiRequest(state, key, seenKeys);
+      if (!options.dryRun) saveSeenState(statePath, state, nowFn());
+    };
+
     // Zero-Docker pre-flight dedup: avoid booting CiviKitchen containers or spending
     // rate-limit slots if GitHub already has a posted review/reply for this trigger or head SHA.
     let preflightDuplicateReason: string | undefined;
@@ -410,7 +399,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       ) {
         preflightDuplicateReason = `thread reply for comment ${mention.commentId} already posted`;
       }
-    } else if (!options.onProcessMention) {
+    } else if (!retriage && !options.onProcessMention) {
       const markerSources: MarkerSource[] = [];
       for (const c of cachedComments?.issueComments ?? []) {
         if (c.body) {
@@ -487,7 +476,12 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       continue;
     }
 
-    const ci = waitForCi && !isThreadReply ? await readCi(octokit, mention) : undefined;
+    const ci =
+      (waitForCi || retriage) && !isThreadReply ? await readCi(octokit, mention) : undefined;
+    if (retriage && ci?.state === 'success') {
+      if (!options.checkOnly || options.planWork) finishRetriage();
+      continue;
+    }
     if (ci || options.planWork) rememberCiMention(state, mention);
     const ciKey = ci?.headSha ? `${prCacheKey}@${ci.headSha}` : undefined;
     const previous = ciKey ? state.ciActions?.[ciKey] : undefined;
@@ -496,7 +490,8 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       (!ciKey ||
         ci.state === 'waiting' ||
         (ci.state === 'failure' &&
-          (!ci.failureId || (previous?.failureId === ci.failureId && !previous.retryUnconfirmed))))
+          (!ci.failureId ||
+            (!retriage && previous?.failureId === ci.failureId && !previous.retryUnconfirmed))))
     ) {
       waitingForCi.push(mention);
       continue;
@@ -556,7 +551,22 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       if (ci?.state === 'failure' && ciKey && ci.failureId) {
         const failureId = ci.failureId;
         const marker = ciMarker(ci.headSha!, failureId, previous?.retryUnconfirmed);
-        if (hasCiMarker(cachedComments?.issueComments, botLogin, marker)) {
+        if (retriage && !botLogin) throw new Error('Retriage requires the configured bot login');
+        const comments = retriage
+          ? await fetchPagedIssueComments(octokit, mention.owner, mention.repo, mention.prNumber)
+          : cachedComments?.issueComments;
+        const existing = findCiComment(
+          comments,
+          botLogin,
+          marker,
+          retriage ? ciMarker(ci.headSha!, failureId, !previous?.retryUnconfirmed) : undefined,
+        );
+        const requestMarker = `<!-- civireview:retriage ${mention.commentId} -->`;
+        if (retriage && hasRetriaged(existing?.body, mention.commentId)) {
+          finishRetriage();
+          continue;
+        }
+        if (!retriage && existing) {
           if (!options.dryRun) {
             state.ciActions ??= {};
             state.ciActions[ciKey] = { failureId, retried: Boolean(previous?.retried) };
@@ -565,7 +575,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           waitingForCi.push(mention);
           continue;
         }
-        if (previous?.retryUnconfirmed) {
+        if (!retriage && previous?.retryUnconfirmed) {
           const latest = await readCi(octokit, mention);
           if (
             !options.dryRun &&
@@ -592,9 +602,11 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         const [report, patch] = await Promise.all([
           (options.deps?.fetchJenkinsStatus ?? fetchJenkinsStatus)({
             statuses: failedStatuses,
-            onRetryAvailable: (submit) => {
-              submitRetry = submit;
-            },
+            onRetryAvailable: retriage
+              ? undefined
+              : (submit) => {
+                  submitRetry = submit;
+                },
           }),
           (options.deps?.fetchCiPatch ?? fetchCiPatch)(mention, token),
         ]);
@@ -604,12 +616,13 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         });
         estimatedUsd = decision.estimatedUsd;
         const current = await readCi(octokit, mention);
-        if (
+        const stillFailing =
           current.headSha === ci.headSha &&
-          current.failureId === ci.failureId &&
-          current.state === 'failure'
-        ) {
+          current.failureId === failureId &&
+          current.state === 'failure';
+        if (stillFailing) {
           const retry =
+            !retriage &&
             decision.classification === 'flaky' &&
             report.failureEvidenceComplete &&
             !previous?.retried &&
@@ -629,7 +642,8 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
               ciKey,
               failureId,
               retry,
-              body,
+              body: retriage ? retriageBody(body, existing?.body, requestMarker, marker) : body,
+              updateCommentId: retriage ? existing?.id : undefined,
               mention,
               octokit,
               save: () => saveSeenState(statePath, state, nowFn()),
@@ -647,7 +661,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           failureId,
           estimatedUsd,
         });
-        waitingForCi.push(mention);
+        if (retriage && stillFailing) {
+          finishRetriage();
+          processed.push(mention);
+        } else waitingForCi.push(mention);
         continue;
       }
       if (options.onProcessMention) {
@@ -845,7 +862,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       });
       if (!options.dryRun) {
         state.failedAttempts = { ...state.failedAttempts, [key]: attempts };
-        if (giveUp && ci?.state === 'failure' && ciKey && ci.failureId) {
+        if (giveUp && !retriage && ci?.state === 'failure' && ciKey && ci.failureId) {
           // A failed triage must leave the review eligible once CI turns green.
           state.ciActions ??= {};
           state.ciActions[ciKey] = {
