@@ -52,6 +52,9 @@ describe('Jenkins / Duderino CI evidence & flaky-CI reconciliation', () => {
       if (u.includes('/bad-style')) {
         return new Response(SAMPLE_BAD_STYLE_HTML, { status: 200 });
       }
+      if (u.endsWith('/job/CiviCRM-Style/99100/consoleText')) {
+        return new Response('ext/mixed.js: line 9, col 10, Unexpected token. (E030)');
+      }
       if (u.includes('/job/CiviCRM-Test/257689/testReport/api/json')) {
         const headers = init?.headers as Record<string, string> | undefined;
         expect(headers?.Authorization).toMatch(/^Basic /);
@@ -98,6 +101,7 @@ describe('Jenkins / Duderino CI evidence & flaky-CI reconciliation', () => {
     expect(ci.jenkinsBatchUrl).toBe('https://test.civicrm.org/duderino/batch/CiviCRM-PR/20894421');
     expect(ci.jenkinsFailedTests).toContain('E2E_Core_SeleniumFlakeTest::testSlowModalTimeout');
     expect(ci.jenkinsFailedTests).toContain('CiviCRM-Style:CRM/Contact/BAO/Contact.php');
+    expect(ci.styleDiagnostics?.[0]?.file).toBe('ext/mixed.js');
     expect(ci.jenkinsFailureDetails?.some((d) => d.includes('Timed out waiting for modal'))).toBe(
       true,
     );
@@ -318,4 +322,73 @@ test('uses only signed actions from the failed rows of the assessed batch', asyn
       });
     } else expect(retry).toBeUndefined();
   }
+});
+
+test('style console fallback extracts only located lint messages and restricts credentials to Jenkins', async () => {
+  const consoleText = [
+    'WARNING: Cannot forward SSH agent.',
+    'ext/af/join.js: line 17, col 31, Expected an identifier. (E030)',
+    'FILE: /jenkins/web/src/CRM/Core.php',
+    ' 12 | ERROR | [x] Incorrect indentation',
+    'ext/af/join.js: line 17, col 31, Expected an identifier. (E030)',
+  ].join('\n');
+  for (const status of [200, 403]) {
+    const report = await fetchJenkinsStatus({
+      statuses: [
+        {
+          context: 'style',
+          state: 'failure',
+          targetUrl: 'https://test.civicrm.org/job/CiviCRM-Style/18007',
+        },
+      ],
+      jenkinsUser: 'user',
+      jenkinsToken: 'fixture',
+      fetchImpl: (async (input, init) => {
+        const headers = new Headers(init?.headers);
+        expect(init?.redirect).toBe('error');
+        if (String(input).endsWith('/bad-style')) {
+          expect(headers.has('Authorization')).toBe(false);
+          return new Response(null, { status: 404 });
+        }
+        expect(String(input)).toBe('https://test.civicrm.org/job/CiviCRM-Style/18007/consoleText');
+        expect(headers.get('Authorization')).toBe('Basic ' + btoa('user:fixture'));
+        return new Response(consoleText, { status });
+      }) as typeof fetch,
+    });
+    expect(report.failureEvidenceComplete).toBe(false);
+    if (status === 200) {
+      expect(report.styleDiagnostics).toEqual([
+        { file: 'ext/af/join.js', line: 17, message: 'Expected an identifier. (E030)' },
+        { file: 'CRM/Core.php', line: 12, message: '[x] Incorrect indentation' },
+      ]);
+      expect(JSON.stringify(report)).not.toContain('SSH agent');
+    } else {
+      expect(report.jenkinsFailureDetails).toEqual([
+        'CiviCRM-Style #18007 (style report HTTP 404; Jenkins console HTTP 403)',
+      ]);
+    }
+  }
+});
+
+test('a console exceeding the read limit never attributes a partial diagnostic', async () => {
+  const diagnostic = 'ext/af/join.js: line 17, col 31, Expected an identifier. (E030)';
+  const log =
+    'x'.repeat(2 * 1024 * 1024 - diagnostic.length - 1) + '\n' + diagnostic + ' more output\n';
+  const report = await fetchJenkinsStatus({
+    statuses: [
+      {
+        context: 'style',
+        state: 'failure',
+        targetUrl: 'https://test.civicrm.org/job/CiviCRM-Style/1',
+      },
+    ],
+    jenkinsUser: 'user',
+    jenkinsToken: 'fixture',
+    fetchImpl: (async (input) =>
+      String(input).endsWith('/consoleText')
+        ? new Response(log)
+        : new Response(null, { status: 404 })) as typeof fetch,
+  });
+  expect(report.styleDiagnostics).toBeUndefined();
+  expect(report.jenkinsFailureDetails?.[0]).toContain('first 2 MiB');
 });

@@ -209,6 +209,73 @@ export function parseBadStyleFiles(html: string): string[] {
   return files.slice(0, 30);
 }
 
+type StyleDiagnostic = NonNullable<CiStatusReport['styleDiagnostics']>[number];
+
+function parseStyleDiagnostics(log: string): StyleDiagnostic[] {
+  const diagnostics = new Map<string, StyleDiagnostic>();
+  let phpFile = '';
+  for (const raw of log.split(/\r?\n/)) {
+    const line = Bun.stripANSI(raw).trim();
+    if (line.startsWith('FILE: ')) phpFile = line.slice(6).replace(/^.*\/web\/src\//, '');
+    const js = line.match(/^([\w./-]+\.js): line (\d+), col \d+, (.{1,350} \([EW]\d+\))$/);
+    const php = phpFile && line.match(/^(\d+)\s*\|\s*(?:ERROR|WARNING)\s*\|\s*(.{1,350})$/);
+    const file = js?.[1] ?? phpFile;
+    const number = Number(js?.[2] ?? (php && php[1]));
+    const message = js?.[3] ?? (php && php[2]);
+    if (file && number > 0 && message) {
+      diagnostics.set(line + file, { file, line: number, message });
+      if (diagnostics.size === 20) break;
+    }
+  }
+  return [...diagnostics.values()];
+}
+
+async function styleConsole(
+  build: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  auth?: string,
+) {
+  if (!auth) return { reason: 'Jenkins console credentials unavailable' };
+  try {
+    const response = await fetchFn(`${JENKINS_BASE}/job/CiviCRM-Style/${build}/consoleText`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: 'text/plain', Authorization: auth },
+    });
+    if (!response.ok) return { reason: `Jenkins console HTTP ${response.status}` };
+    const reader = response.body?.getReader();
+    if (!reader) return { reason: 'empty Jenkins console' };
+    const decoder = new TextDecoder();
+    let remaining = 2 * 1024 * 1024;
+    let log = '';
+    let truncated = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        log += decoder.decode();
+        break;
+      }
+      log += decoder.decode(value.subarray(0, remaining), { stream: true });
+      if (value.length > remaining) {
+        await reader.cancel();
+        log = log.slice(0, log.lastIndexOf('\n') + 1);
+        truncated = true;
+        break;
+      }
+      remaining -= value.length;
+    }
+    const diagnostics = parseStyleDiagnostics(log);
+    if (!diagnostics.length && truncated)
+      return { reason: 'no recognized style diagnostics in first 2 MiB of Jenkins console' };
+    return diagnostics.length
+      ? { diagnostics }
+      : { reason: 'no recognized style diagnostics in Jenkins console' };
+  } catch {
+    return { reason: 'Jenkins console request failed' };
+  }
+}
+
 interface ExtractedJenkinsCase {
   label: string;
   traceSnippet?: string;
@@ -309,6 +376,8 @@ export async function fetchJenkinsStatus(
     header: string;
     expectedFailures?: number;
   }> = [];
+  const styleBuilds = new Map<string, string>();
+  const styleDiagnostics: StyleDiagnostic[] = [];
   let failureEvidenceComplete = true;
 
   // 1. Fetch public Duderino failed tasks page (`<batchUrl>/tasks?filter=failed`)
@@ -334,34 +403,7 @@ export async function fetchJenkinsStatus(
           const header = `${task.job} #${task.build}${task.cells ? ` (${task.cells})` : ''}${task.results ? ` — ${task.results}` : ''}`;
           const failedCount = task.results.match(/\b([1-9]\d*)\s+failed/i)?.[1];
           if (task.job === 'CiviCRM-Style') {
-            try {
-              const styleResp = await fetchFn(
-                `${JENKINS_BASE}/duderino/build/CiviCRM-Style/${task.build}/bad-style`,
-                { signal: AbortSignal.timeout(timeoutMs), headers: { Accept: 'text/html' } },
-              );
-              if (styleResp.ok) {
-                const styleHtml = await styleResp.text();
-                const badFiles = parseBadStyleFiles(styleHtml);
-                if (!badFiles.length || badFiles.length >= 30 || !styleHtml.includes('</ul>')) {
-                  failureEvidenceComplete = false;
-                }
-                if (badFiles.length > 0) {
-                  jenkinsFailureDetails.push(`${header}: bad style in ${badFiles.join(', ')}`);
-                  for (const f of badFiles) {
-                    const tag = `CiviCRM-Style:${f}`;
-                    if (!jenkinsFailedTests.includes(tag)) jenkinsFailedTests.push(tag);
-                  }
-                } else {
-                  jenkinsFailureDetails.push(header);
-                }
-              } else {
-                failureEvidenceComplete = false;
-                jenkinsFailureDetails.push(header);
-              }
-            } catch {
-              failureEvidenceComplete = false;
-              jenkinsFailureDetails.push(header);
-            }
+            styleBuilds.set(task.build, header);
           } else if (failedCount) {
             failingJenkinsJobs.push({
               job: task.job,
@@ -402,6 +444,11 @@ export async function fetchJenkinsStatus(
     const directMatch = c.targetUrl?.match(
       /^(https:\/\/test\.civicrm\.org\/job\/([A-Za-z0-9._-]+)\/(\d+))(?=[/?#]|$)/i,
     );
+    if (directMatch?.[2] === 'CiviCRM-Style' && directMatch[3]) {
+      if (!styleBuilds.has(directMatch[3]))
+        styleBuilds.set(directMatch[3], `CiviCRM-Style #${directMatch[3]}`);
+      continue;
+    }
     if (!directMatch) failureEvidenceComplete = false;
     if (
       directMatch?.[1] &&
@@ -415,6 +462,50 @@ export async function fetchJenkinsStatus(
         jobUrl: directMatch[1],
         header: `${directMatch[2]} #${directMatch[3]}`,
       });
+    }
+  }
+
+  for (const [build, header] of styleBuilds) {
+    let reportStatus = 'style report request failed';
+    try {
+      const response = await fetchFn(
+        `${JENKINS_BASE}/duderino/build/CiviCRM-Style/${build}/bad-style`,
+        {
+          redirect: 'error',
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { Accept: 'text/html' },
+        },
+      );
+      reportStatus = `style report HTTP ${response.status}`;
+      if (response.ok) {
+        const html = await response.text();
+        const files = parseBadStyleFiles(html);
+        if (files.length) {
+          jenkinsFailureDetails.push(`${header}: bad style in ${files.join(', ')}`);
+          for (const file of files) {
+            const tag = `CiviCRM-Style:${file}`;
+            if (!jenkinsFailedTests.includes(tag)) jenkinsFailedTests.push(tag);
+          }
+          reportStatus = 'style report listed affected files';
+        } else {
+          reportStatus = 'style report listed no files';
+        }
+      }
+    } catch {
+      // The authenticated console can still provide the lint result.
+    }
+    const result = await styleConsole(build, fetchFn, timeoutMs, authHeader);
+    // The console parser recognizes lint diagnostics, not every possible build failure.
+    failureEvidenceComplete = false;
+    if (result.diagnostics) {
+      styleDiagnostics.push(...result.diagnostics);
+      jenkinsFailureDetails.push(
+        header +
+          ': ' +
+          result.diagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`).join('\n'),
+      );
+    } else {
+      jenkinsFailureDetails.push(`${header} (${reportStatus}; ${result.reason})`);
     }
   }
 
@@ -499,6 +590,7 @@ export async function fetchJenkinsStatus(
     jenkinsBatchUrl,
     ...(failedCount ? { failureEvidenceComplete } : {}),
     jenkinsFailedTests,
+    ...(styleDiagnostics.length ? { styleDiagnostics } : {}),
     ...(jenkinsFailureDetails.length > 0 ? { jenkinsFailureDetails } : {}),
     summary,
   };

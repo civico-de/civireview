@@ -244,6 +244,15 @@ export const CiStatusReportSchema = z.object({
   failureEvidenceComplete: z.boolean().optional(),
   jenkinsFailedTests: z.array(z.string()),
   jenkinsFailureDetails: z.array(z.string()).optional(),
+  styleDiagnostics: z
+    .array(
+      z.object({
+        file: z.string(),
+        line: z.number().int().positive(),
+        message: z.string(),
+      }),
+    )
+    .optional(),
   summary: z.string(),
 });
 export type CiStatusReport = z.infer<typeof CiStatusReportSchema>;

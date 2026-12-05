@@ -1,3 +1,4 @@
+import { parseUnifiedDiff } from '../evidence/diff-filter.ts';
 import { anthropic } from '@ai-sdk/anthropic';
 import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
@@ -32,6 +33,28 @@ export async function triageCiFailure(
     reason: 'The available CI evidence is insufficient to identify the cause.',
   };
   if (report.overallState !== 'failure' || !patch.trim()) return unknown;
+  if (report.styleDiagnostics?.length) {
+    for (const file of parseUnifiedDiff(patch)) {
+      const diagnostics = report.styleDiagnostics.filter((d) => d.file === file.path);
+      if (!diagnostics.length) continue;
+      for (const hunk of file.hunks) {
+        let line = hunk.newStart;
+        for (const entry of hunk.lines) {
+          if (entry.startsWith('+')) {
+            const match = diagnostics.find((d) => d.line === line);
+            if (match && /^[\w./-]+$/.test(match.file)) {
+              const rule = match.message.match(/\(([EW]\d+)\)$/)?.[1];
+              return {
+                classification: 'relevant',
+                reason: `CiviCRM-Style flagged ${match.file}:${line} on a changed line${rule ? ` (JSHint ${rule})` : ''}.`,
+              };
+            }
+          }
+          if (entry.startsWith('+') || entry.startsWith(' ')) line++;
+        }
+      }
+    }
+  }
   const evidence = [
     ...report.checks
       .filter((check) => check.state === 'failure' || check.state === 'error')

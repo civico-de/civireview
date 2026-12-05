@@ -88,3 +88,28 @@ test('partial and legacy CI reports cannot trigger a retry', async () => {
     expect(result.classification).toBe('unknown');
   }
 });
+
+test('only an added line in the same file directly establishes style relevance', async () => {
+  const diff =
+    'diff --git a/test.js b/test.js\n--- a/test.js\n+++ b/test.js\n@@ -16,2 +16,2 @@\n context\n-old\n+new\n';
+  for (const [file, line, expected] of [
+    ['test.js', 17, 'relevant'],
+    ['test.js', 16, 'unknown'],
+    ['other.js', 17, 'unknown'],
+  ] as const) {
+    const { model, calls } = fixture('unknown', '');
+    const result = await triageCiFailure(
+      {
+        report: {
+          ...report,
+          styleDiagnostics: [{ file, line, message: 'Expected an identifier. (E030)' }],
+        },
+        patch: diff,
+      },
+      model,
+    );
+    expect(result.classification).toBe(expected);
+    expect(calls.length).toBe(expected === 'relevant' ? 0 : 1);
+    if (expected === 'relevant') expect(result.reason).toContain('JSHint E030');
+  }
+});
