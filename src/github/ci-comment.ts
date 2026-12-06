@@ -1,5 +1,6 @@
 import { Octokit } from '@octokit/rest';
 import type { SeenState, WatcherMention, WatcherOctokit } from './watcher-auth.ts';
+import { fetchPagedIssueComments } from './watcher-sources.ts';
 import type { triageCiFailure } from './ci-triage.ts';
 
 export async function fetchCiPatch(mention: WatcherMention, token?: string): Promise<string> {
@@ -51,6 +52,53 @@ export function hasRetriaged(body: string | null | undefined, commentId: number)
     /<!-- civireview:retriage (\d+) -->\n<!-- civireview:ci(?:-retry)? [^\n]+ -->\s*$/,
   );
   return Boolean(receipt && Number(receipt[1]) >= commentId);
+}
+
+export function retriageGreenBody(headSha: string | undefined, commentId: number): string {
+  const sha = headSha ? ` on \`${headSha.slice(0, 7)}\`` : '';
+  return `CI is green${sha}, so there is nothing to retriage. Mention civireview without \`retriage\` to review the latest changes.\n\n<!-- civireview:retriage-green ${commentId} -->`;
+}
+
+export function hasRetriageGreenNotice(
+  comments:
+    | Array<{ id: number; body?: string | null; user?: { login?: string } | null }>
+    | undefined,
+  login: string | undefined,
+  commentId: number,
+): boolean {
+  if (!login) return false;
+  const marker = `<!-- civireview:retriage-green ${commentId} -->`;
+  return Boolean(
+    comments?.some(
+      (c) =>
+        c.user?.login?.toLowerCase() === login.toLowerCase() && c.body?.trimEnd().endsWith(marker),
+    ),
+  );
+}
+
+export async function postRetriageGreenNotice({
+  octokit,
+  mention,
+  headSha,
+  botLogin,
+  comments,
+}: {
+  octokit: WatcherOctokit;
+  mention: WatcherMention;
+  headSha: string | undefined;
+  botLogin: string | undefined;
+  comments?: Array<{ id: number; body?: string | null; user?: { login?: string } | null }>;
+}): Promise<void> {
+  const list =
+    comments ??
+    (await fetchPagedIssueComments(octokit, mention.owner, mention.repo, mention.prNumber));
+  if (hasRetriageGreenNotice(list, botLogin, mention.commentId)) return;
+  await octokit.rest.issues.createComment({
+    owner: mention.owner,
+    repo: mention.repo,
+    issue_number: mention.prNumber,
+    body: retriageGreenBody(headSha, mention.commentId),
+  });
 }
 
 export function ciCommentBody(

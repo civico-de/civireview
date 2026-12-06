@@ -22,6 +22,7 @@ import {
   ciMarker,
   findCiComment,
   hasRetriaged,
+  postRetriageGreenNotice,
   retriageBody,
 } from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
@@ -448,7 +449,33 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     const ci =
       (waitForCi || retriage) && !isThreadReply ? await readCi(octokit, mention) : undefined;
     if (retriage && ci?.state === 'success') {
-      if (!options.checkOnly || options.planWork) finishRetriage();
+      if (!options.checkOnly || options.planWork) {
+        if (!options.dryRun) {
+          try {
+            await postRetriageGreenNotice({
+              octokit,
+              mention,
+              headSha: ci.headSha,
+              botLogin,
+              comments: cachedComments?.issueComments,
+            });
+          } catch (err) {
+            rememberCiMention(state, mention);
+            failed.push(mention);
+            options.logger?.warn(
+              `Could not post the green-CI retriage reply on ${mention.repoFullName}#${mention.prNumber}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            continue;
+          }
+          if (mention.threadId && !options.planWork) {
+            await octokit.rest.activity
+              .markThreadAsRead({ thread_id: mention.threadId })
+              .catch(() => {});
+          }
+        }
+        finishRetriage();
+        processed.push(mention);
+      }
       continue;
     }
     if (ci || options.planWork) rememberCiMention(state, mention);

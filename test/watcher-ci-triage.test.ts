@@ -385,7 +385,7 @@ test('retriage edits the existing assessment once and leaves the original review
   expect(run.reviews).toEqual([firstHead]);
 });
 
-test('a standalone retriage request on green CI never starts a full review', async () => {
+test('a standalone retriage request on green CI posts a short notice once and never starts a full review', async () => {
   const run = setup('relevant', '@civireview retriage');
   run.setState('success');
   await run.pass();
@@ -393,6 +393,32 @@ test('a standalone retriage request on green CI never starts a full review', asy
   expect(run.reviews).toEqual([]);
   expect(run.triaged).toEqual([]);
   expect(run.retried).toEqual([]);
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain('CI is green on `1111111`');
+  expect(run.notices[0]).toContain('without `retriage`');
+  expect(run.notices[0]).not.toContain('@civireview');
+
+  // Local state loss must not duplicate the notice.
+  run.forgetWorkerState();
+  await run.pass();
+  expect(run.notices).toHaveLength(1);
+});
+
+test('a retriage request queued while CI runs replies once CI turns green in planWork mode', async () => {
+  const run = setup('relevant', '@civireview retriage');
+  run.setState('waiting');
+  const waitingPlan = await run.pass({ planWork: true });
+  expect(waitingPlan.waitingForCi).toHaveLength(1);
+  expect(waitingPlan.work).toEqual([]);
+  expect(run.notices).toEqual([]);
+
+  run.setState('success');
+  const greenPlan = await run.pass({ planWork: true });
+  expect(greenPlan.work).toEqual([]);
+  expect(greenPlan.processed).toHaveLength(1);
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain('CI is green on `1111111`');
+  expect(run.reviews).toEqual([]);
 });
 
 test('a retriage worker recovers its completed edit from the PR after local state loss', async () => {
