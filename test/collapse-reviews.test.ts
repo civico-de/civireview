@@ -16,16 +16,75 @@ function oldReviewBody(headSha: string, verdict: FinalReview['verdict']): string
   return formatReviewMarkdown(review, makeSampleBundle()).summaryBody;
 }
 
+interface MockThread {
+  id: string;
+  isResolved: boolean;
+  reviewId: number;
+  author: string;
+}
+
 function collapseOctokit(
   reviews: Array<{ id: number; body: string; user: { login: string } }>,
   failIds: number[] = [],
   failResponse?: { status: number; headers: Record<string, string> },
+  threadOpts?: {
+    pages?: MockThread[][];
+    failThreadIds?: string[];
+    failListThreads?: Error;
+  },
 ) {
   const updates: Array<{ review_id: number; body: string }> = [];
+  const resolved: string[] = [];
   const calls: string[] = [];
   const octokit: PublisherOctokit = {
     async graphql(query, variables) {
       calls.push('graphql');
+      if (query.includes('reviewThreads')) {
+        if (threadOpts?.failListThreads) throw threadOpts.failListThreads;
+        const pages = threadOpts?.pages ?? [[]];
+        const pageIndex = variables.cursor
+          ? Number(String(variables.cursor).replace('cursor-', ''))
+          : 0;
+        const nodes = (pages[pageIndex] ?? []).map((t) => ({
+          id: t.id,
+          isResolved: t.isResolved,
+          comments: {
+            nodes: [
+              {
+                author: { login: t.author },
+                pullRequestReview: { databaseId: t.reviewId },
+              },
+            ],
+          },
+        }));
+        const hasNextPage = pageIndex + 1 < pages.length;
+        return {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: {
+                  hasNextPage,
+                  endCursor: hasNextPage ? `cursor-${pageIndex + 1}` : null,
+                },
+                nodes,
+              },
+            },
+          },
+        };
+      }
+      if (query.includes('resolveReviewThread')) {
+        const threadId = String(variables.threadId);
+        if (threadOpts?.failThreadIds?.includes(threadId)) {
+          throw failResponse
+            ? Object.assign(new Error('Forbidden'), {
+                status: failResponse.status,
+                response: failResponse,
+              })
+            : Object.assign(new Error('Server Error'), { status: 500 });
+        }
+        resolved.push(threadId);
+        return { resolveReviewThread: { thread: { id: threadId, isResolved: true } } };
+      }
       expect(query).toContain('updatePullRequestReview');
       const reviewId = Number(String(variables.id).replace('PRR_', ''));
       if (failIds.includes(reviewId)) {
@@ -62,7 +121,7 @@ function collapseOctokit(
       },
     },
   };
-  return { octokit, updates, calls };
+  return { octokit, updates, resolved, calls };
 }
 
 function publishWith(octokit: PublisherOctokit, warnings: string[] = [], dryRun = false) {
@@ -219,7 +278,7 @@ describe('collapsing earlier reviews', () => {
 
     await publishWith(octokit);
 
-    expect(calls).toEqual(['createReview', 'listReviews', 'graphql']);
+    expect(calls).toEqual(['createReview', 'listReviews', 'graphql', 'graphql']);
   });
 
   test('a client without GraphQL says so and leaves earlier reviews alone', async () => {
@@ -246,5 +305,86 @@ describe('collapsing earlier reviews', () => {
 
     expect(res.posted).toBe(false);
     expect(calls).toEqual([]);
+  });
+
+  test('unresolved threads from earlier own reviews (including already collapsed ones) are resolved', async () => {
+    const collapsed = collapseReviewBody(
+      oldReviewBody('1111111aaaa', 'ISSUES_FOUND'),
+      NEW_URL,
+      '2026-11-23',
+    );
+    const { octokit, resolved } = collapseOctokit(
+      [
+        { id: 1, body: collapsed, user: { login: BOT } },
+        { id: 2, body: oldReviewBody('2222222bbbb', 'ISSUES_FOUND'), user: { login: BOT } },
+        { id: 3, body: oldReviewBody('3333333cccc', 'ISSUES_FOUND'), user: { login: 'alice' } },
+        { id: 4, body: 'Manual comment without marker', user: { login: BOT } },
+      ],
+      [],
+      undefined,
+      {
+        pages: [
+          [
+            { id: 'PRRT_1', isResolved: false, reviewId: 1, author: BOT },
+            { id: 'PRRT_2', isResolved: true, reviewId: 2, author: BOT },
+            { id: 'PRRT_3', isResolved: false, reviewId: 3, author: 'alice' },
+            { id: 'PRRT_4', isResolved: false, reviewId: 4, author: BOT },
+            { id: 'PRRT_new', isResolved: false, reviewId: 900, author: BOT },
+          ],
+          [{ id: 'PRRT_5', isResolved: false, reviewId: 2, author: 'CiviReview-Bot' }],
+        ],
+      },
+    );
+
+    const res = await publishWith(octokit);
+
+    expect(res.resolvedThreadIds).toEqual(['PRRT_1', 'PRRT_5']);
+    expect(resolved).toEqual(['PRRT_1', 'PRRT_5']);
+  });
+
+  test('a failed thread resolution is logged and other threads still resolve', async () => {
+    const warnings: string[] = [];
+    const { octokit, resolved } = collapseOctokit(
+      [{ id: 1, body: oldReviewBody('1111111aaaa', 'ISSUES_FOUND'), user: { login: BOT } }],
+      [],
+      undefined,
+      {
+        pages: [
+          [
+            { id: 'PRRT_1', isResolved: false, reviewId: 1, author: BOT },
+            { id: 'PRRT_2', isResolved: false, reviewId: 1, author: BOT },
+          ],
+        ],
+        failThreadIds: ['PRRT_1'],
+      },
+    );
+
+    const res = await publishWith(octokit, warnings);
+
+    expect(res.posted).toBe(true);
+    expect(res.resolvedThreadIds).toEqual(['PRRT_2']);
+    expect(resolved).toEqual(['PRRT_2']);
+    expect(warnings).toEqual([
+      'Could not resolve earlier review thread PRRT_1: Error: Server Error',
+    ]);
+  });
+
+  test('a failed thread listing is logged without failing the publish', async () => {
+    const warnings: string[] = [];
+    const { octokit } = collapseOctokit(
+      [{ id: 1, body: oldReviewBody('1111111aaaa', 'ISSUES_FOUND'), user: { login: BOT } }],
+      [],
+      undefined,
+      { failListThreads: new Error('GraphQL unavailable') },
+    );
+
+    const res = await publishWith(octokit, warnings);
+
+    expect(res.posted).toBe(true);
+    expect(res.collapsedReviewIds).toEqual([1]);
+    expect(res.resolvedThreadIds).toEqual([]);
+    expect(warnings).toEqual([
+      'Could not list review threads to resolve earlier ones: Error: GraphQL unavailable',
+    ]);
   });
 });

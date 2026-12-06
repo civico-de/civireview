@@ -105,6 +105,7 @@ export interface PublishReviewResult {
   summaryBody: string;
   inlineComments: GitHubReviewCommentInput[];
   collapsedReviewIds?: number[];
+  resolvedThreadIds?: string[];
 }
 
 function resolveReviewEvent(review: FinalReview, configured: ReviewEvent = 'COMMENT'): ReviewEvent {
@@ -244,6 +245,112 @@ export const UPDATE_REVIEW_MUTATION = `mutation ($id: ID!, $body: String!) {
   }
 }`;
 
+export const LIST_REVIEW_THREADS_QUERY = `query ($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: 1) {
+            nodes {
+              author { login }
+              pullRequestReview { databaseId }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export const RESOLVE_REVIEW_THREAD_MUTATION = `mutation ($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}`;
+
+interface ReviewThreadNode {
+  id: string;
+  isResolved: boolean;
+  comments?: {
+    nodes?: Array<{
+      author?: { login?: string | null } | null;
+      pullRequestReview?: { databaseId?: number | null } | null;
+    } | null>;
+  } | null;
+}
+
+interface ReviewThreadsPage {
+  repository?: {
+    pullRequest?: {
+      reviewThreads?: {
+        pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } | null;
+        nodes?: Array<ReviewThreadNode | null> | null;
+      } | null;
+    } | null;
+  } | null;
+}
+
+async function resolveEarlierReviewThreads(
+  octokit: PublisherOctokit,
+  pr: { owner: string; repo: string; prNumber: number },
+  earlierReviewIds: Set<number>,
+  login: string,
+  warn: (msg: string) => void,
+): Promise<string[]> {
+  const { graphql } = octokit;
+  if (!graphql || earlierReviewIds.size === 0) return [];
+
+  const threads: ReviewThreadNode[] = [];
+  let cursor: string | null = null;
+  try {
+    while (true) {
+      const page = (await graphql.call(octokit, LIST_REVIEW_THREADS_QUERY, {
+        owner: pr.owner,
+        repo: pr.repo,
+        number: pr.prNumber,
+        cursor,
+      })) as ReviewThreadsPage;
+      const conn = page?.repository?.pullRequest?.reviewThreads;
+      for (const node of conn?.nodes ?? []) {
+        if (node) threads.push(node);
+      }
+      if (!conn?.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) break;
+      cursor = conn.pageInfo.endCursor;
+    }
+  } catch (err) {
+    warn(
+      `Could not list review threads to resolve earlier ones: ${String(err)}${permissionHeaders(err)}`,
+    );
+    return [];
+  }
+
+  const resolved: string[] = [];
+  for (const thread of threads) {
+    if (thread.isResolved) continue;
+    const root = thread.comments?.nodes?.[0];
+    const reviewId = root?.pullRequestReview?.databaseId;
+    if (
+      reviewId == null ||
+      !earlierReviewIds.has(reviewId) ||
+      root?.author?.login?.toLowerCase() !== login
+    ) {
+      continue;
+    }
+    try {
+      await graphql.call(octokit, RESOLVE_REVIEW_THREAD_MUTATION, { threadId: thread.id });
+      resolved.push(thread.id);
+    } catch (err) {
+      warn(
+        `Could not resolve earlier review thread ${thread.id}: ${String(err)}${permissionHeaders(err)}`,
+      );
+    }
+  }
+  return resolved;
+}
+
 async function collapseEarlierReviews(
   octokit: PublisherOctokit,
   pr: { owner: string; repo: string; prNumber: number },
@@ -254,7 +361,7 @@ async function collapseEarlierReviews(
     user?: { login?: string } | null;
   },
   warn: (msg: string) => void,
-): Promise<number[]> {
+): Promise<{ collapsedReviewIds: number[]; resolvedThreadIds: string[] }> {
   const { owner, repo, prNumber } = pr;
   let reviews: Awaited<ReturnType<PublisherOctokit['rest']['pulls']['listReviews']>>['data'];
   try {
@@ -265,32 +372,32 @@ async function collapseEarlierReviews(
     );
   } catch (err) {
     warn(`Could not list reviews to collapse earlier ones: ${String(err)}`);
-    return [];
+    return { collapsedReviewIds: [], resolvedThreadIds: [] };
   }
-  const candidates = reviews.filter(
+  const earlierMarked = reviews.filter(
     (r) =>
       // Review ids grow, so a review posted concurrently after this one is never collapsed by it.
-      r.id < posted.id &&
-      !COLLAPSED_RE.test(r.body ?? '') &&
-      extractAllReviewedMarkers([{ body: r.body }]).length > 0,
+      r.id < posted.id && extractAllReviewedMarkers([{ body: r.body }]).length > 0,
   );
-  if (candidates.length === 0) return [];
+  if (earlierMarked.length === 0) return { collapsedReviewIds: [], resolvedThreadIds: [] };
   const login = posted.user?.login?.toLowerCase();
   if (!login || !posted.html_url) {
     warn(
       `Review ${posted.id} has no author or URL in the response; earlier reviews not collapsed.`,
     );
-    return [];
+    return { collapsedReviewIds: [], resolvedThreadIds: [] };
   }
+  const earlierOwn = earlierMarked.filter((r) => r.user?.login?.toLowerCase() === login);
+  if (earlierOwn.length === 0) return { collapsedReviewIds: [], resolvedThreadIds: [] };
   const { graphql } = octokit;
   if (!graphql) {
     warn('The GitHub client has no GraphQL support; earlier reviews not collapsed.');
-    return [];
+    return { collapsedReviewIds: [], resolvedThreadIds: [] };
   }
   const date = (posted.submitted_at ?? new Date().toISOString()).slice(0, 10);
-  const collapsed: number[] = [];
-  for (const r of candidates) {
-    if (r.user?.login?.toLowerCase() !== login) continue;
+  const collapsedReviewIds: number[] = [];
+  for (const r of earlierOwn) {
+    if (COLLAPSED_RE.test(r.body ?? '')) continue;
     if (!r.node_id) {
       warn(`Could not collapse earlier review ${r.id}: the response has no node_id.`);
       continue;
@@ -300,12 +407,19 @@ async function collapseEarlierReviews(
         id: r.node_id,
         body: collapseReviewBody(r.body ?? '', posted.html_url, date),
       });
-      collapsed.push(r.id);
+      collapsedReviewIds.push(r.id);
     } catch (err) {
       warn(`Could not collapse earlier review ${r.id}: ${String(err)}${permissionHeaders(err)}`);
     }
   }
-  return collapsed;
+  const resolvedThreadIds = await resolveEarlierReviewThreads(
+    octokit,
+    pr,
+    new Set(earlierOwn.map((r) => r.id)),
+    login,
+    warn,
+  );
+  return { collapsedReviewIds, resolvedThreadIds };
 }
 
 /** The headers by which GitHub tells a token's scopes from the ones an endpoint accepts. */
@@ -410,7 +524,7 @@ export async function publishReview(options: PublishReviewOptions): Promise<Publ
     await addCompletionReaction(octokit, owner, repo, commentId, review.verdict);
   }
 
-  const collapsedReviewIds = await collapseEarlierReviews(
+  const { collapsedReviewIds, resolvedThreadIds } = await collapseEarlierReviews(
     octokit,
     { owner, repo, prNumber },
     responseData,
@@ -421,6 +535,7 @@ export async function publishReview(options: PublishReviewOptions): Promise<Publ
     posted: true,
     fallbackUsed,
     collapsedReviewIds,
+    resolvedThreadIds,
     reviewId: responseData.id,
     htmlUrl: responseData.html_url,
     summaryBody: finalSummary,
