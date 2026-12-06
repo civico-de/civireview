@@ -27,6 +27,7 @@ import {
 } from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
 import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
+import { savePreviousReview } from '../evidence/previous-review.ts';
 import { REVIEW_FORMAT } from './formatter.ts';
 import { saveReviewJson } from './rerender.ts';
 import {
@@ -740,6 +741,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             incremental: !mention.flags.full,
             mediaDir: options.mediaDir,
             expectedHeadSha: ci?.headSha,
+            statePath,
           });
         options.logger?.info(
           `Collected evidence for ${mention.repoFullName}#${mention.prNumber}: ${bundle.diffFiles.length} file(s), A/B=${bundle.abReport.executed ? `executed (${bundle.abReport.checks.length} check(s))` : 'skipped'}`,
@@ -823,6 +825,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
               mentionUsers: effectiveConfig.review.mentionUsers,
               logger: options.logger,
             });
+            if (!options.dryRun) savePreviousReview(statePath, review);
             options.logger?.info(
               `Finished ${mention.repoFullName}#${mention.prNumber}: verdict=${review.verdict}${review.score ? ` (${review.score}/5)` : ''}${estimatedUsd !== undefined ? `, est=$${estimatedUsd.toFixed(2)}` : ''}${published.htmlUrl ? ` -> ${published.htmlUrl}` : ''}`,
             );

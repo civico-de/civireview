@@ -5,6 +5,7 @@ import { runCiviKitchenAb, type ExecFn, type LiveBrowser } from './civikitchen-a
 import { filterAndTruncateDiff } from './diff-filter.ts';
 import { fetchGitHubPrContext } from './github.ts';
 import { fetchJenkinsStatus } from './jenkins.ts';
+import { resolvePreviousReview } from './previous-review.ts';
 import { collectRelatedGitLabIssues, collectRelatedOpenPrs } from './related.ts';
 import { detectBundledExtensions, detectRepoInfo } from './repo-detect.ts';
 import {
@@ -28,6 +29,7 @@ export interface CollectEvidenceOptions {
   githubToken?: string;
   incremental?: boolean;
   expectedHeadSha?: string;
+  statePath?: string;
   // Local git diff fallback mode:
   baseSha?: string;
   headSha?: string;
@@ -206,12 +208,22 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
     ]),
   );
 
+  const previousReview = resolvePreviousReview({
+    statePath: options.statePath,
+    repoFullName: pr.repo,
+    prNumber: pr.prNumber,
+    lastReviewedHeadSha: pr.lastReviewedHeadSha,
+    comments,
+    botLogin: config.botLogin,
+  });
+
   const bundle = EvidenceBundleSchema.parse({
     schemaVersion: '1',
     collectedAt: new Date().toISOString(),
     repoInfo,
     pr,
     comments,
+    ...(previousReview ? { previousReview } : {}),
     linkedIssues,
     ...(candidateRelatedPrs.length > 0 ? { candidateRelatedPrs } : {}),
     ...(candidateRelatedIssues.length > 0 ? { candidateRelatedIssues } : {}),

@@ -370,12 +370,46 @@ export const CandidateRelatedIssueSchema = z.object({
 });
 export type CandidateRelatedIssue = z.infer<typeof CandidateRelatedIssueSchema>;
 
+export const PreviousReviewFindingSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  startLine: z.number().int(),
+  endLine: z.number().int(),
+  severity: z.string(),
+  verdict: z.string(),
+  confidence: z.number(),
+  title: z.string(),
+  summary: z.string(),
+});
+export type PreviousReviewFinding = z.infer<typeof PreviousReviewFindingSchema>;
+
+export const PreviousReviewInlineCommentSchema = z.object({
+  path: z.string(),
+  line: z.number().int().optional(),
+  body: z.string(),
+});
+
+export const PreviousReviewContextSchema = z.object({
+  source: z.enum(['cache', 'github']),
+  headSha: z.string(),
+  verdict: z.string().optional(),
+  summary: z.string().optional(),
+  findings: z.array(PreviousReviewFindingSchema).optional(),
+  uncertainFindings: z.array(PreviousReviewFindingSchema).optional(),
+  rejectedFindings: z.array(PreviousReviewFindingSchema).optional(),
+  notVerified: z.array(z.string()).optional(),
+  reviewBody: z.string().optional(),
+  inlineComments: z.array(PreviousReviewInlineCommentSchema).optional(),
+});
+export type PreviousReviewContext = z.infer<typeof PreviousReviewContextSchema>;
+
 export const EvidenceBundleSchema = z.object({
   schemaVersion: z.literal('1'),
   collectedAt: z.string(),
   repoInfo: RepoInfoSchema,
   pr: PrMetadataSchema,
   comments: z.array(PrCommentSchema),
+  previousReview: PreviousReviewContextSchema.optional(),
   linkedIssues: z.array(LinkedIssueSchema),
   candidateRelatedPrs: z.array(CandidateRelatedPrSchema).optional(),
   candidateRelatedIssues: z.array(CandidateRelatedIssueSchema).optional(),

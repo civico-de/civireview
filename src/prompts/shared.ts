@@ -1,3 +1,4 @@
+import { formatPreviousReviewForPrompt } from '../evidence/previous-review.ts';
 import { reviewProfile } from '../evidence/repo-detect.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
 
@@ -38,6 +39,7 @@ EVIDENCE DISCIPLINE:
    - Check whether reviewer concerns or change requests raised in comments were actually addressed in the current \`headSha\`.
    - IMPORTANT DISTINCTION: If a human reviewer requested a concrete code or design change (e.g. method visibility, moving logic to a shared helper, fixing an edge case) and it is STILL unaddressed in \`headSha\` — even if the author replied "I will look into it" / "TODO" without pushing the fix — treat that as an OPEN, UNADDRESSED concern (report it as \`CONFIRMED\` or \`NEEDS_QUESTION\` citing the reviewer in backticks like \`\` \`reviewer\` \`\`, NEVER with a raw \`@\` mention), NOT as resolved. Only skip questions that were already genuinely answered or resolved in the code.
    - Check whether the PR resolves the linked issue's stated repro steps.
+5. When \`previous_civireview\` is present, check each previously reported finding against the current \`headSha\`: omit findings that are genuinely fixed (briefly note resolved items in the walkthrough when helpful), and re-report any finding that remains unaddressed. Do not repeat previously rejected findings unless new changes or evidence refute the rejection.
 `.trim();
 
 /**
@@ -119,6 +121,15 @@ export function buildSharedEvidencePrefix(
       })
       .join('\n');
     sections.push(wrapUntrustedData('candidate_related_gitlab_issues', glLines));
+  }
+
+  if (bundle.previousReview) {
+    sections.push(
+      wrapUntrustedData(
+        'previous_civireview',
+        formatPreviousReviewForPrompt(bundle.previousReview),
+      ),
+    );
   }
 
   if (bundle.comments.length > 0) {
