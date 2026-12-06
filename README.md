@@ -77,7 +77,7 @@ On GitHub, the civireview bot starts a review when a comment mentions it:
 ```text
 @civireview                      review what changed since the last civireview review
 @civireview retriage             reassess failed CI and update the CI comment
-@civireview --full               review the whole PR
+@civireview full                 review the whole PR
 @civireview --page civicrm/admin/extensions
                                  probe this route in the browser A/B
 @civireview why?                 inside a review thread: answer in that thread

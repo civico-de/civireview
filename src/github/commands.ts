@@ -301,6 +301,11 @@ export function parseMentionCommand(
     questionTokens.push(token);
   }
 
+  if (questionTokens.length === 1 && questionTokens[0]!.toLowerCase() === 'full') {
+    flags.full = true;
+    questionTokens.length = 0;
+  }
+
   return {
     triggered: true,
     flags,

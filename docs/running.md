@@ -49,7 +49,7 @@ all work.
 | Comment | Effect |
 | --- | --- |
 | `@civireview` | review the changes since the last civireview review of this PR |
-| `@civireview --full` | review the whole PR |
+| `@civireview full` | review the whole PR (`--full` also works) |
 | `@civireview --page civicrm/admin/extensions` | probe this route in the browser A/B; repeatable |
 | `@civireview --include browser,ui` | run only these checks and lenses |
 | `@civireview --exclude tests,lifecycle` | skip these checks and lenses |

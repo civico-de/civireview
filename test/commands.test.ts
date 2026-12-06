@@ -104,4 +104,20 @@ describe('parseMentionCommand', () => {
     expect(parsed.flags.pages).toEqual(['civicrm/contact/view']);
     expect(parsed.question).toBe('two words');
   });
+
+  test('accepts bare full as shorthand for --full without hijacking questions', () => {
+    expect(parseMentionCommand('@civireview full')).toEqual({
+      triggered: true,
+      flags: { full: true },
+      question: '',
+    });
+    expect(parseMentionCommand('@civireview FULL --no-browser')).toEqual({
+      triggered: true,
+      flags: { full: true, browser: false },
+      question: '',
+    });
+    const question = parseMentionCommand('@civireview full stack trace looks unrelated?');
+    expect(question.flags.full).toBeUndefined();
+    expect(question.question).toBe('full stack trace looks unrelated?');
+  });
 });
