@@ -7,10 +7,17 @@ import type { StageRunner } from '../src/runners/types.ts';
 import { makeBundle, SAMPLE_PATCH } from './helpers/bundle.ts';
 
 /** Runs the pipeline with every stage costing `usdPerStage`; returns the stages that ran. */
-async function runWithBudget(maxBudgetUsd: number | undefined, usdPerStage: number | undefined) {
+async function runWithBudget(
+  maxBudgetUsd: number | undefined,
+  usdPerStage: number | undefined,
+  opts: { withCandidate?: boolean; withFollowUp?: boolean } = {},
+) {
   const config = loadConfig('/tmp/nonexistent-cfg-dir', {
     preset: 'sonnet',
-    review: { maxFollowUpRounds: 0, ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }) },
+    review: {
+      maxFollowUpRounds: opts.withFollowUp ? 1 : 0,
+      ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
+    },
   });
   const stages: string[] = [];
   const runner: StageRunner = {
@@ -38,17 +45,75 @@ async function runWithBudget(maxBudgetUsd: number | undefined, usdPerStage: numb
         };
       }
       if (req.stage.startsWith('specialist:')) {
+        const lens = req.stage.split(':')[1];
+        const findings =
+          opts.withCandidate && lens === 'correctness'
+            ? [
+                {
+                  id: 'F1',
+                  lens: 'correctness',
+                  severity: 'high',
+                  path: 'CRM/Contact/BAO/Contact.php',
+                  startLine: 11,
+                  endLine: 12,
+                  side: 'RIGHT',
+                  title: 'SQL injection',
+                  issue: 'Unescaped id in SQL.',
+                  failureScenario: 'Crafted $id executes arbitrary SQL.',
+                  suggestedFix: 'Use typed query parameters.',
+                  evidence: 'Line 11 concatenates $id.',
+                  mcpCitations: [],
+                  confidence: 92,
+                },
+              ]
+            : [];
         return {
           ...base,
           output: req.schema.parse({
-            lens: req.stage.split(':')[1],
-            summary: 'Nothing.',
-            findings: [],
+            lens,
+            summary: 'Checked.',
+            findings,
             checkedWithoutFindings: [],
           }),
         };
       }
-      return { ...base, output: req.schema.parse({ notes: 'n', verifiedFindings: [] }) };
+      const verifiedFindings = opts.withCandidate
+        ? [
+            {
+              id: 'F1',
+              lens: 'correctness',
+              severity: 'high',
+              path: 'CRM/Contact/BAO/Contact.php',
+              startLine: 11,
+              endLine: 12,
+              side: 'RIGHT',
+              title: 'SQL injection',
+              issue: 'Unescaped id in SQL.',
+              failureScenario: 'Crafted $id executes arbitrary SQL.',
+              suggestedFix: 'Use typed query parameters.',
+              verdict: 'CONFIRMED',
+              reassessedSeverity: 'high',
+              confidence: 92,
+              evidence: 'Line 11 concatenates $id.',
+              verificationEvidence: 'Verified in diff.',
+              mcpCitations: [],
+            },
+          ]
+        : [];
+      const followUpLeads = opts.withFollowUp
+        ? [
+            {
+              lens: 'security',
+              question: 'Check callers',
+              reason: 'Other callers may pass unvalidated input',
+              targetPaths: ['CRM/Contact/BAO/Contact.php'],
+            },
+          ]
+        : [];
+      return {
+        ...base,
+        output: req.schema.parse({ notes: 'n', verifiedFindings, followUpLeads }),
+      };
     },
   };
   const result = await runReviewPipeline({
@@ -57,37 +122,61 @@ async function runWithBudget(maxBudgetUsd: number | undefined, usdPerStage: numb
     config,
     cwd: process.cwd(),
     registry: createRunnerRegistry({ anthropic: runner }),
-  }).catch((error: unknown) => error as Error);
+  });
   return { result, stages };
 }
 
 describe('review.maxBudgetUsd', () => {
-  test('stops before the stage that follows the one reaching the cap', async () => {
+  test('skips remaining specialists and 0-candidate verifier at cap without throwing away the review', async () => {
     const { result, stages } = await runWithBudget(1, 0.5);
     expect(stages).toEqual(['triage', 'specialist:correctness']);
-    expect((result as Error).message).toBe(
-      'Review stopped before specialist:security: estimated cost $1.00 reached review.maxBudgetUsd $1.00',
+    expect(
+      result.notVerified.some((n) => n.includes('Specialist lens(es) (security) skipped')),
+    ).toBe(true);
+    expect(
+      result.notVerified.some((n) => n.includes('Zero-candidate verifier audit skipped')),
+    ).toBe(true);
+  });
+
+  test('still verifies already-collected candidates when cap is hit mid-specialists', async () => {
+    const { result, stages } = await runWithBudget(1, 0.5, { withCandidate: true });
+    expect(stages).toEqual(['triage', 'specialist:correctness', 'verifier']);
+    expect(result.findings).toHaveLength(1);
+    expect(
+      result.notVerified.some((n) => n.includes('Specialist lens(es) (security) skipped')),
+    ).toBe(true);
+  });
+
+  test('skips follow-up rounds when cap is hit after Stage 2 verifier and keeps verified findings', async () => {
+    const { result, stages } = await runWithBudget(2, 0.5, {
+      withCandidate: true,
+      withFollowUp: true,
+    });
+    expect(stages).toEqual(['triage', 'specialist:correctness', 'specialist:security', 'verifier']);
+    expect(result.findings).toHaveLength(1);
+    expect(result.notVerified.some((n) => n.includes('Follow-up round 1 (security) skipped'))).toBe(
+      true,
     );
   });
 
   test('a review under the cap runs every stage', async () => {
     const { result, stages } = await runWithBudget(5, 0.5);
-    expect(result).not.toBeInstanceOf(Error);
+    expect(result.notVerified).toEqual([]);
     expect(stages).toEqual(['triage', 'specialist:correctness', 'specialist:security', 'verifier']);
   });
 
   test('without a cap no cost stops the review', async () => {
     const { result, stages } = await runWithBudget(undefined, 500);
-    expect(result).not.toBeInstanceOf(Error);
+    expect(result.notVerified).toEqual([]);
     expect(stages).toHaveLength(4);
   });
 
   test('stages without a cost estimate are not capped', async () => {
     const { result } = await runWithBudget(0.01, undefined);
-    expect(result).not.toBeInstanceOf(Error);
+    expect(result.notVerified).toEqual([]);
   });
 
-  test('the cap applies to the verifier as well', () => {
+  test('assertWithinBudget throws when cost reaches the cap', () => {
     expect(() => assertWithinBudget(2, 2, 'verifier')).toThrow(/before verifier/);
     expect(() => assertWithinBudget(1.99, 2, 'verifier')).not.toThrow();
   });

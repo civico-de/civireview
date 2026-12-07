@@ -15,14 +15,31 @@ export class BudgetExceededError extends Error {
   }
 }
 
+/** Returns true when estimated cost so far has reached `maxBudgetUsd`. */
+export function isOverBudget(
+  estimatedUsd: number | undefined,
+  maxBudgetUsd: number | undefined,
+): boolean {
+  return maxBudgetUsd !== undefined && (estimatedUsd ?? 0) >= maxBudgetUsd;
+}
+
+/** Formats a `notVerified` note explaining why a stage was skipped at the soft budget cap. */
+export function formatBudgetSkipNote(
+  what: string,
+  estimatedUsd: number | undefined,
+  maxBudgetUsd: number,
+): string {
+  return `${what} skipped: estimated cost ${formatUsd(estimatedUsd ?? 0)} reached review.maxBudgetUsd ${formatUsd(maxBudgetUsd)}.`;
+}
+
 /** Throws before `nextStage` when the estimated cost so far has reached `maxBudgetUsd`. */
 export function assertWithinBudget(
   estimatedUsd: number | undefined,
   maxBudgetUsd: number | undefined,
   nextStage: string,
 ): void {
-  if (maxBudgetUsd !== undefined && (estimatedUsd ?? 0) >= maxBudgetUsd) {
-    throw new BudgetExceededError(estimatedUsd ?? 0, maxBudgetUsd, nextStage);
+  if (isOverBudget(estimatedUsd, maxBudgetUsd)) {
+    throw new BudgetExceededError(estimatedUsd ?? 0, maxBudgetUsd!, nextStage);
   }
 }
 

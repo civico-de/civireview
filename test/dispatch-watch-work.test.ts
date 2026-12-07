@@ -181,6 +181,7 @@ test('separate workflow invocations reserve before send, recover a dropped cache
     GITHUB_OUTPUT: join(dir, 'outputs'),
     MAX_DAILY_USD: '4',
     MAX_PER_HOUR: '4',
+    REVIEW_BUDGET_USD: '2',
     WORKER_SETTINGS: JSON.stringify({ dryRun: false }),
   };
   const run = (mode: string) => execFileSync(process.execPath, [script, mode], { cwd: dir, env });

@@ -1,6 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import {
   isCheckEnabled,
   isLensEnabled,
@@ -62,8 +60,9 @@ import {
   type TriageOutput,
   type VerifiedFinding,
 } from './schemas.ts';
-import { assertBudgetEnforceable, assertWithinBudget } from './budget.ts';
+import { assertBudgetEnforceable, formatBudgetSkipNote, isOverBudget } from './budget.ts';
 import { formatStageTelemetry } from './telemetry.ts';
+import { materializeHeadWorktree } from './worktree.ts';
 import {
   acceptedSkipReason,
   collectVerdicts,
@@ -249,79 +248,7 @@ function resolvePlaywrightMcpServer(config: ResolvedCiviReviewConfig): ExtraMcpS
   };
 }
 
-interface HeadWorktreeHandle {
-  effectiveCwd: string;
-  atHeadSha: boolean;
-  cleanup: () => Promise<void>;
-}
-
-/**
- * Ensures Stage 0/1/2 file tools (`Read`/`Grep`/`Glob`) inspect the exact PR
- * `headSha` even when the local checkout is on a different branch.
- */
-export async function materializeHeadWorktree(
-  cwd: string,
-  headSha: string,
-): Promise<HeadWorktreeHandle> {
-  const noop: HeadWorktreeHandle = {
-    effectiveCwd: cwd,
-    atHeadSha: false,
-    cleanup: async () => {},
-  };
-  if (!headSha || !/^[0-9a-f]{7,40}$/i.test(headSha) || !existsSync(cwd)) {
-    return noop;
-  }
-
-  const runGit = async (args: string[]): Promise<{ code: number; out: string }> => {
-    try {
-      const proc = Bun.spawn(['git', '-C', cwd, ...args], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-      const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-      return { code, out: out.trim() };
-    } catch {
-      return { code: 1, out: '' };
-    }
-  };
-
-  const headRes = await runGit(['rev-parse', 'HEAD']);
-  if (headRes.code !== 0) {
-    return noop;
-  }
-  if (
-    headRes.out.toLowerCase() === headSha.toLowerCase() ||
-    headRes.out.toLowerCase().startsWith(headSha.toLowerCase())
-  ) {
-    // Uncommitted edits in the checkout would be read as if they were part of the PR head,
-    // so a dirty tree is reviewed from a clean worktree of the same commit instead.
-    const statusRes = await runGit(['status', '--porcelain', '--untracked-files=no']);
-    if (statusRes.code === 0 && statusRes.out === '') {
-      return { effectiveCwd: cwd, atHeadSha: true, cleanup: async () => {} };
-    }
-  }
-
-  const existsRes = await runGit(['cat-file', '-e', `${headSha}^{commit}`]);
-  if (existsRes.code !== 0) {
-    return noop;
-  }
-
-  const wtDir = mkdtempSync(join(tmpdir(), 'civireview-head-'));
-  const addRes = await runGit(['worktree', 'add', '--detach', wtDir, headSha]);
-  if (addRes.code !== 0) {
-    rmSync(wtDir, { recursive: true, force: true });
-    return noop;
-  }
-
-  return {
-    effectiveCwd: wtDir,
-    atHeadSha: true,
-    cleanup: async () => {
-      await runGit(['worktree', 'remove', '--force', wtDir]);
-      rmSync(wtDir, { recursive: true, force: true });
-    },
-  };
-}
+export { materializeHeadWorktree };
 
 /**
  * Executes the full multi-stage Layer 2 review pipeline:
@@ -551,13 +478,30 @@ async function executeReviewPipeline(
   const standardsLists: Array<StandardVerdict[] | undefined> = [];
   const blastRadiusLists: Array<BlastRadiusItem[] | undefined> = [];
 
-  for (const { lens, effort } of lensEfforts) {
+  const skipForBudget = (what: string): boolean => {
+    if (!isOverBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd)) return false;
+    const note = formatBudgetSkipNote(what, tokenTotals.estimatedUsd, config.review.maxBudgetUsd!);
+    logger?.warn?.(note);
+    notVerified.push(note);
+    return true;
+  };
+  for (let i = 0; i < lensEfforts.length; i++) {
+    const { lens, effort } = lensEfforts[i]!;
+    if (
+      skipForBudget(
+        `Specialist lens(es) (${lensEfforts
+          .slice(i)
+          .map((l) => l.lens)
+          .join(', ')})`,
+      )
+    ) {
+      break;
+    }
     const model = config.models.specialists[lens];
     const prompt = buildSpecialistPrompt(lens, bundle, triage);
     const isUi = lens === 'ui';
     const live = liveFor(model, isUi ? options.browser?.mediaDir : undefined);
     const stageName = `specialist:${lens}`;
-    assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
     const res = await runStage(
       {
         stage: stageName,
@@ -609,7 +553,12 @@ async function executeReviewPipeline(
   let rawVerified: VerifiedFinding[] = [];
   let blastRadius = mergeBlastRadius(blastRadiusLists);
   let threadResolutions: ThreadResolution[] | undefined;
-  const shouldRunVerifier = candidates.length > 0 || (config.review.depth ?? 'deep') === 'deep';
+  const overBudget = isOverBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd);
+  const shouldRunVerifier =
+    candidates.length > 0 || ((config.review.depth ?? 'deep') === 'deep' && !overBudget);
+  if (!shouldRunVerifier && (config.review.depth ?? 'deep') === 'deep') {
+    skipForBudget('Zero-candidate verifier audit');
+  }
   const verifierLive = liveFor(config.models.verifier);
   if (shouldRunVerifier) {
     const firstModel =
@@ -628,7 +577,7 @@ async function executeReviewPipeline(
       `Stage 2 (Verifier) auditing ${candidates.length} candidate(s) using ${firstModel} [effort=${verifierEffort}]`,
     );
     const verifierPrompt = buildVerifierPrompt(bundle, candidates, standards, {
-      allowFollowUpLeads: maxFollowUpRounds > 0,
+      allowFollowUpLeads: maxFollowUpRounds > 0 && !overBudget,
       liveTools: Boolean(liveFor(firstModel).stacks),
       triageBullets: walkthrough,
       blastRadius,
@@ -643,7 +592,6 @@ async function executeReviewPipeline(
       model: ModelSpec = config.models.verifier,
     ) => {
       const live = liveFor(model);
-      assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stage);
       const res = await runStage(
         {
           stage,
@@ -734,6 +682,11 @@ async function executeReviewPipeline(
         .filter((lead) => isLensEnabled(config, lead.lens))
         .slice(0, 2);
       if (enabledLeads.length === 0) break;
+      if (
+        skipForBudget(`Follow-up round ${round} (${enabledLeads.map((l) => l.lens).join(', ')})`)
+      ) {
+        break;
+      }
 
       logger?.info?.(
         `Follow-up round ${round}/${maxFollowUpRounds}: investigating ${enabledLeads.length} lead(s) (${enabledLeads.map((l) => l.lens).join(', ')})`,
@@ -763,7 +716,7 @@ async function executeReviewPipeline(
         const isUi = lead.lens === 'ui';
         const live = liveFor(model, isUi ? options.browser?.mediaDir : undefined);
         const stageName = `specialist:${lead.lens}:followup-${round}`;
-        assertWithinBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd, stageName);
+        if (skipForBudget(`Follow-up lead (${lead.lens})`)) break;
         const res = await runStage(
           {
             stage: stageName,
