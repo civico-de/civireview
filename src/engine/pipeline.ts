@@ -469,8 +469,21 @@ async function executeReviewPipeline(
       verificationMatrix,
     }),
   }));
+  const firstLens = lensEfforts[0];
+  const triageWarmedFirst =
+    Boolean(firstLens) && config.models.specialists[firstLens!.lens] === triageResult.model;
+  const specialistBatches: Array<typeof lensEfforts> =
+    !triageWarmedFirst && lensEfforts.length > 1
+      ? [[lensEfforts[0]!], lensEfforts.slice(1)]
+      : [lensEfforts];
+  const stage1Mode =
+    specialistBatches.length > 1
+      ? 'warm-up then parallel'
+      : lensEfforts.length > 1
+        ? 'parallel'
+        : 'single';
   logger?.info?.(
-    `Stage 1 (Specialists, sequential): ${lensEfforts.map((l) => `${l.lens}[effort=${l.effort}]`).join(', ')}`,
+    `Stage 1 (Specialists, ${stage1Mode}): ${lensEfforts.map((l) => `${l.lens}[effort=${l.effort}]`).join(', ')}`,
   );
 
   const candidates: CandidateFinding[] = [];
@@ -485,18 +498,7 @@ async function executeReviewPipeline(
     notVerified.push(note);
     return true;
   };
-  for (let i = 0; i < lensEfforts.length; i++) {
-    const { lens, effort } = lensEfforts[i]!;
-    if (
-      skipForBudget(
-        `Specialist lens(es) (${lensEfforts
-          .slice(i)
-          .map((l) => l.lens)
-          .join(', ')})`,
-      )
-    ) {
-      break;
-    }
+  const runSpecialist = async ({ lens, effort }: (typeof lensEfforts)[number]) => {
     const model = config.models.specialists[lens];
     const prompt = buildSpecialistPrompt(lens, bundle, triage);
     const isUi = lens === 'ui';
@@ -523,25 +525,40 @@ async function executeReviewPipeline(
       },
       registry,
     );
-    modelsUsed[stageName] = res.model;
-    const specAcc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
-    if (specAcc.recorded) {
-      hasUsage = true;
+    return { effort, stageName, res };
+  };
+  for (let b = 0; b < specialistBatches.length; b++) {
+    const batch = specialistBatches[b]!;
+    const remaining = specialistBatches
+      .slice(b)
+      .flat()
+      .map((l) => l.lens)
+      .join(', ');
+    if (skipForBudget(`Specialist lens(es) (${remaining})`)) {
+      break;
     }
-    logger?.info?.(
-      formatStageTelemetry({
-        stage: stageName,
-        model: res.model,
-        effort,
-        maxSteps: config.review.maxSteps,
-        durationMs: res.durationMs,
-        usage: res.usage,
-        stageCost: specAcc.stageCost,
-      }),
-    );
-    candidates.push(...withUniqueIds(res.output.findings, candidateIds));
-    standardsLists.push(res.output.standards);
-    blastRadiusLists.push(res.output.blastRadius);
+    const results = await Promise.all(batch.map(runSpecialist));
+    for (const { effort, stageName, res } of results) {
+      modelsUsed[stageName] = res.model;
+      const specAcc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
+      if (specAcc.recorded) {
+        hasUsage = true;
+      }
+      logger?.info?.(
+        formatStageTelemetry({
+          stage: stageName,
+          model: res.model,
+          effort,
+          maxSteps: config.review.maxSteps,
+          durationMs: res.durationMs,
+          usage: res.usage,
+          stageCost: specAcc.stageCost,
+        }),
+      );
+      candidates.push(...withUniqueIds(res.output.findings, candidateIds));
+      standardsLists.push(res.output.standards);
+      blastRadiusLists.push(res.output.blastRadius);
+    }
   }
 
   let standards = mergeStandards(standardsLists);

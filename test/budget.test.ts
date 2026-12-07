@@ -10,10 +10,11 @@ import { makeBundle, SAMPLE_PATCH } from './helpers/bundle.ts';
 async function runWithBudget(
   maxBudgetUsd: number | undefined,
   usdPerStage: number | undefined,
-  opts: { withCandidate?: boolean; withFollowUp?: boolean } = {},
+  opts: { withCandidate?: boolean; withFollowUp?: boolean; differentTriageModel?: boolean } = {},
 ) {
   const config = loadConfig('/tmp/nonexistent-cfg-dir', {
     preset: 'sonnet',
+    ...(opts.differentTriageModel ? { models: { triage: 'anthropic:claude-haiku-5-5' } } : {}),
     review: {
       maxFollowUpRounds: opts.withFollowUp ? 1 : 0,
       ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
@@ -128,7 +129,7 @@ async function runWithBudget(
 
 describe('review.maxBudgetUsd', () => {
   test('skips remaining specialists and 0-candidate verifier at cap without throwing away the review', async () => {
-    const { result, stages } = await runWithBudget(1, 0.5);
+    const { result, stages } = await runWithBudget(1, 0.5, { differentTriageModel: true });
     expect(stages).toEqual(['triage', 'specialist:correctness']);
     expect(
       result.notVerified.some((n) => n.includes('Specialist lens(es) (security) skipped')),
@@ -139,7 +140,10 @@ describe('review.maxBudgetUsd', () => {
   });
 
   test('still verifies already-collected candidates when cap is hit mid-specialists', async () => {
-    const { result, stages } = await runWithBudget(1, 0.5, { withCandidate: true });
+    const { result, stages } = await runWithBudget(1, 0.5, {
+      withCandidate: true,
+      differentTriageModel: true,
+    });
     expect(stages).toEqual(['triage', 'specialist:correctness', 'verifier']);
     expect(result.findings).toHaveLength(1);
     expect(

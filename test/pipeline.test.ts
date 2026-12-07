@@ -576,7 +576,7 @@ describe('review pipeline', () => {
     expect(browserRow!.detail).toContain('1 console');
   });
 
-  test('runs Stage 1 specialists sequentially for cache warming and logs per-stage token/cache telemetry', async () => {
+  test('runs Stage 1 specialists in parallel when triage warmed the same model and logs per-stage token/cache telemetry', async () => {
     const config = loadConfig('/tmp/nonexistent-cfg-dir', { preset: 'sonnet-opus' });
     let inFlightSpecialists = 0;
     let maxConcurrentSpecialists = 0;
@@ -669,7 +669,7 @@ describe('review pipeline', () => {
       logger: { info: (msg) => logs.push(msg) },
     });
 
-    expect(maxConcurrentSpecialists).toBe(1);
+    expect(maxConcurrentSpecialists).toBe(3);
     expect(review.walkthrough).toEqual(['CONFIRMED: Verified by Opus verifier in deep mode']);
     expect(
       logs.some(
