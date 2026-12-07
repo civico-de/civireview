@@ -12,6 +12,7 @@ trigger: "@civireview"
 #   sol          -> GPT-6.2 Sol triage, specialists & verifier (OpenAI API)
 #   cross-model  -> Haiku triage, Sonnet specialists, GPT-5.2 verifier (API)
 #   subscription -> Claude Code CLI subscription (haiku/sonnet/opus, zero API key)
+#   codex        -> OpenAI Codex CLI subscription (gpt-6.1-terra, zero API key)
 #   local-gpu    -> OpenCode / OpenAI-compatible local server
 preset: sonnet
 

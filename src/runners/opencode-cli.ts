@@ -31,9 +31,10 @@ export class OpenCodeCliRunner implements StageRunner {
       };
     }
 
+    // Put sharedPrefix FIRST so stages share the same KV cache prefix.
     const fullPrompt = [
-      req.systemPrompt,
       req.sharedPrefix ?? '',
+      req.systemPrompt,
       req.userPrompt,
       `Return ONLY valid JSON conforming to this JSON Schema:\n${jsonSchema}`,
     ]

@@ -70,7 +70,7 @@ Subcommands:
 
 Common Options:
   --repo <owner/name>       GitHub repository slug
-  --preset <name>           Model preset (sonnet, sonnet-opus, terra, sol, cross-model, subscription, local-gpu)
+  --preset <name>           Model preset (sonnet, sonnet-opus, terra, sol, cross-model, subscription, codex, local-gpu)
   --effort <mode>           Reasoning effort (auto [default], low, medium, high, xhigh, max)
   --depth <profile>         Review depth profile (fast, balanced, deep [default])
   --model <provider:model>  Override all specialist models

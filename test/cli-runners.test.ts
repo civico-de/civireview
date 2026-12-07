@@ -24,7 +24,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
-[ -n "$out" ] && cp "$FAKE_DIR/stdout.txt" "$out"
+if [ -n "$out" ]; then
+  if [ -f "$FAKE_DIR/last-message.txt" ]; then
+    cp "$FAKE_DIR/last-message.txt" "$out"
+  else
+    cp "$FAKE_DIR/stdout.txt" "$out"
+  fi
+fi
 cat "$FAKE_DIR/stdout.txt"
 [ -n "$FAKE_STDERR" ] && printf '%s' "$FAKE_STDERR" >&2
 exit "\${FAKE_EXIT:-0}"
@@ -150,7 +156,7 @@ describe('claude CLI runner', () => {
     expect(args[args.indexOf('--max-turns') + 1]).toBe('7');
     expect(args[args.indexOf('--output-format') + 1]).toBe('stream-json');
     expect(args).toContain('--verbose');
-    expect(read('stdin.txt')).toBe('SYSTEM\n\nSHARED\n\nUSER');
+    expect(read('stdin.txt')).toBe('SHARED\n\nSYSTEM\n\nUSER');
   });
 
   test('falls back to a JSON string in `result` and omits --model for the default model', async () => {
@@ -321,9 +327,9 @@ describe('codex CLI runner', () => {
     expect(args).toEqual(expect.arrayContaining(['exec', '--model', 'gpt-5.2']));
     expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
     expect(args).toContain('model_reasoning_effort="xhigh"');
-    expect(read('stdin.txt')).toContain(
-      'Respond with valid JSON matching the provided output schema only.',
-    );
+    const stdin = read('stdin.txt');
+    expect(stdin.indexOf('SHARED')).toBeLessThan(stdin.indexOf('SYSTEM'));
+    expect(stdin).toContain('Respond with valid JSON matching the provided output schema only.');
 
     const schema = JSON.parse(read('schema.json')) as {
       required: string[];
@@ -333,6 +339,65 @@ describe('codex CLI runner', () => {
     expect(schema.required).toEqual(['verdict', 'note']);
     expect(schema.additionalProperties).toBe(false);
     expect(schema.properties.note.type).toEqual(['string', 'null']);
+  });
+
+  test('wires live-probe MCP server and parses JSONL tool calls and token usage', async () => {
+    const stacks = mkdtempSync(join(tmpdir(), 'civireview-codex-stacks-'));
+    const composeFiles = { A: join(stacks, 'A.compose.json'), B: join(stacks, 'B.compose.json') };
+    writeFileSync(join(dir, 'last-message.txt'), '{"verdict":"ok","note":null}');
+    respond(
+      [
+        JSON.stringify({
+          type: 'item.completed',
+          item: {
+            type: 'mcp_tool_call',
+            server: 'live-probe',
+            tool: 'live_probe_ab',
+            arguments: { mode: 'exec', command: ['cv', 'status'] },
+            status: 'completed',
+            result: {
+              content: [{ type: 'text', text: '{"mode":"exec","exitCodes":{"A":0,"B":0}}' }],
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'turn.completed',
+          usage: { input_tokens: 10_000, cached_input_tokens: 8_000, output_tokens: 500 },
+        }),
+      ].join('\n'),
+    );
+
+    const res = await new CodexCliRunner().run(
+      request('codex-cli:gpt-6.1-terra', {
+        liveStacks: { composeFiles, urls: {}, maxExecSeconds: 60 },
+      }),
+    );
+
+    expect(res.output).toEqual({ verdict: 'ok' });
+    expect(res.usage).toMatchObject({
+      inputTokens: 2_000,
+      cachedInputTokens: 8_000,
+      outputTokens: 500,
+      steps: 1,
+      toolCalls: 1,
+      toolUses: [
+        {
+          tool: 'live_probe_ab',
+          input: '{"mode":"exec","command":["cv","status"]}',
+          output: '{"mode":"exec","exitCodes":{"A":0,"B":0}}',
+        },
+      ],
+    });
+    expect(res.usage?.estimatedUsd).toBeGreaterThan(0);
+
+    const args = read('args.txt').split('\n');
+    expect(args).toContain('--json');
+    expect(args).toContain(`mcp_servers."live-probe".command=${JSON.stringify(process.execPath)}`);
+    const argsFlag = args.find((a) => a.startsWith('mcp_servers."live-probe".args='));
+    expect(argsFlag).toBeDefined();
+    const parsedMcpArgs = JSON.parse(argsFlag!.slice('mcp_servers."live-probe".args='.length));
+    expect(parsedMcpArgs.slice(0, 3)).toEqual(['--cwd', expect.any(String), '--no-env-file']);
+    expect(JSON.parse(parsedMcpArgs.at(-1)).composeFiles).toEqual(composeFiles);
   });
 
   test('reports the tail of the output on a non-zero exit', async () => {

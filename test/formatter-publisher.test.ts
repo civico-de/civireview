@@ -133,6 +133,26 @@ describe('formatter & publisher', () => {
     expect(formatted.summaryBody).not.toContain('**To address');
     expect(formatted.summaryBody).toContain('No findings above the confidence gate.');
 
+    review.tokenUsage = {
+      inputTokens: 100,
+      cacheWriteInputTokens: 900,
+      cachedInputTokens: 9_000,
+      outputTokens: 500,
+      totalTokens: 10_500,
+      estimatedUsd: 0.12,
+    };
+    expect(formatReviewMarkdown(review, bundle, { preset: 'sonnet' }).summaryBody).toContain(
+      '10,500 tokens (90% cached) · $0.12',
+    );
+    review.tokenUsage = {
+      inputTokens: 1_000,
+      outputTokens: 200,
+      totalTokens: 1_200,
+    };
+    expect(formatReviewMarkdown(review, bundle, { preset: 'sonnet' }).summaryBody).toContain(
+      '1,200 tokens (0% cached)',
+    );
+
     // Failing check + conflicting PR show up as interactive checklist items even with 0 findings
     review.verificationMatrix.push({
       check: 'CI / Jenkins',

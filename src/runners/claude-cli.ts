@@ -155,7 +155,9 @@ export class ClaudeCliRunner implements StageRunner {
           ].join('\n')
         : '';
 
-    const fullPrompt = [req.systemPrompt, req.sharedPrefix ?? '', imageBlock, req.userPrompt]
+    // Put sharedPrefix FIRST so triage, specialists, and verifier share the exact
+    // same prompt-cache prefix before their stage-specific systemPrompt.
+    const fullPrompt = [req.sharedPrefix ?? '', req.systemPrompt, imageBlock, req.userPrompt]
       .filter(Boolean)
       .join('\n\n');
 

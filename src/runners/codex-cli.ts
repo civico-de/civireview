@@ -2,9 +2,19 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { z } from 'zod';
+import { outsideWorktree } from '../mcp/client.ts';
 import { extractJsonFromCliText, toCliJsonSchema } from './claude-cli.ts';
 import { runCliProcess } from './cli-process.ts';
-import { parseModelSpec, type StageRequest, type StageResult, type StageRunner } from './types.ts';
+import { liveProbeMcpServer } from './live-prove.ts';
+import { estimateStageCostUsd } from './pricing.ts';
+import {
+  parseModelSpec,
+  type ExtraMcpServerConfig,
+  type StageRequest,
+  type StageResult,
+  type StageRunner,
+  type StageUsage,
+} from './types.ts';
 
 function makeOpenAiStrictSchema(node: unknown): unknown {
   if (Array.isArray(node)) {
@@ -93,8 +103,119 @@ function stripNullFields(value: unknown): unknown {
   return value;
 }
 
+function codexMcpServerFlags(server: ExtraMcpServerConfig): string[] {
+  const safe = outsideWorktree(server);
+  const prefix = `mcp_servers.${JSON.stringify(safe.name)}`;
+  const flags = [
+    '-c',
+    `${prefix}.command=${JSON.stringify(safe.command)}`,
+    '-c',
+    `${prefix}.args=${JSON.stringify(safe.args)}`,
+  ];
+  if (safe.timeoutMs) {
+    flags.push('-c', `${prefix}.tool_timeout_sec=${Math.ceil(safe.timeoutMs / 1000)}`);
+  }
+  return flags;
+}
+
+interface CodexEvent {
+  type?: string;
+  item?: {
+    type?: string;
+    tool?: string;
+    arguments?: unknown;
+    status?: string;
+    result?: { content?: Array<{ type?: string; text?: string }> };
+    command?: string;
+    args?: string[];
+    aggregated_output?: string;
+  };
+  usage?: {
+    input_tokens?: number;
+    cached_input_tokens?: number;
+    output_tokens?: number;
+  };
+}
+
+function parseCodexJsonlUsage(
+  stdout: string,
+  modelSpec: string,
+  promptChars: { sharedPrefix: number; system: number; user: number },
+): StageUsage | undefined {
+  const events: CodexEvent[] = [];
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as CodexEvent;
+      if (parsed && typeof parsed.type === 'string') events.push(parsed);
+    } catch {
+      // Ignore non-JSON lines
+    }
+  }
+  if (events.length === 0) return undefined;
+
+  const toolUses: NonNullable<StageUsage['toolUses']> = [];
+  let rawInput = 0;
+  let cachedInput = 0;
+  let outputTokens = 0;
+  let hasTurnUsage = false;
+  let turns = 0;
+
+  for (const ev of events) {
+    if (ev.type === 'item.completed' && ev.item) {
+      if (ev.item.type === 'mcp_tool_call' && ev.item.tool) {
+        const text = ev.item.result?.content
+          ?.map((c) => c.text ?? '')
+          .join('')
+          .trim();
+        toolUses.push({
+          tool: ev.item.tool,
+          input: (JSON.stringify(ev.item.arguments ?? {}) ?? '').slice(0, 300),
+          ...(text && ev.item.status !== 'failed' ? { output: text.slice(0, 300) } : {}),
+        });
+      } else if (ev.item.type === 'command_execution' && ev.item.command) {
+        const cmd = [ev.item.command, ...(ev.item.args ?? [])].join(' ');
+        toolUses.push({
+          tool: 'command_execution',
+          input: cmd.slice(0, 300),
+          ...(ev.item.aggregated_output && ev.item.status !== 'failed'
+            ? { output: ev.item.aggregated_output.slice(0, 300) }
+            : {}),
+        });
+      }
+    } else if (ev.type === 'turn.completed') {
+      turns += 1;
+      if (ev.usage) {
+        hasTurnUsage = true;
+        rawInput += ev.usage.input_tokens ?? 0;
+        cachedInput += ev.usage.cached_input_tokens ?? 0;
+        outputTokens += ev.usage.output_tokens ?? 0;
+      }
+    }
+  }
+
+  if (!hasTurnUsage && toolUses.length === 0) return undefined;
+  const uncachedInput = Math.max(0, rawInput - cachedInput);
+  const baseUsage: StageUsage = {
+    inputTokens: uncachedInput,
+    outputTokens,
+    ...(cachedInput > 0 ? { cachedInputTokens: cachedInput } : {}),
+    totalTokens: uncachedInput + cachedInput + outputTokens,
+    steps: turns || 1,
+    toolCalls: toolUses.length,
+    ...(toolUses.length > 0 ? { toolUses } : {}),
+    promptChars,
+  };
+  return {
+    ...baseUsage,
+    estimatedUsd: estimateStageCostUsd(modelSpec, baseUsage),
+  };
+}
+
 export class CodexCliRunner implements StageRunner {
   readonly providers = ['codex-cli'] as const;
+  readonly supportsLiveStacks = true;
 
   async run<T>(req: StageRequest<T>): Promise<StageResult<T>> {
     const start = Date.now();
@@ -109,9 +230,11 @@ export class CodexCliRunner implements StageRunner {
       mode: 0o600,
     });
 
+    // Put sharedPrefix FIRST so triage, specialists, and verifier share the exact
+    // same prompt-cache prefix before their stage-specific systemPrompt.
     const fullPrompt = [
-      req.systemPrompt,
       req.sharedPrefix ?? '',
+      req.systemPrompt,
       req.userPrompt,
       'Respond with valid JSON matching the provided output schema only.',
     ]
@@ -126,10 +249,15 @@ export class CodexCliRunner implements StageRunner {
       }
     }
 
+    const stdioServers = [
+      ...(req.extraMcpServers ?? []),
+      ...(req.liveStacks ? [liveProbeMcpServer(req.liveStacks)] : []),
+    ];
     const codexEffort = req.effort === 'max' ? 'xhigh' : req.effort;
     const args = [
       codexBin,
       'exec',
+      '--json',
       ...(parsed.modelId !== 'default' ? ['--model', parsed.modelId] : []),
       ...(codexEffort ? ['-c', `model_reasoning_effort=${JSON.stringify(codexEffort)}`] : []),
       '--sandbox',
@@ -142,6 +270,7 @@ export class CodexCliRunner implements StageRunner {
       ...(req.mcpScope?.enabled && req.mcpScope.url
         ? ['-c', `mcp_servers.civicrm-knowledge.url=${JSON.stringify(req.mcpScope.url)}`]
         : []),
+      ...stdioServers.flatMap(codexMcpServerFlags),
       '-',
     ];
 
@@ -167,11 +296,17 @@ export class CodexCliRunner implements StageRunner {
 
       const candidate = stripNullFields(extractJsonFromCliText(rawText));
       const output = req.schema.parse(candidate);
+      const usage = parseCodexJsonlUsage(stdout, parsed.raw, {
+        sharedPrefix: req.sharedPrefix?.length ?? 0,
+        system: req.systemPrompt.length,
+        user: req.userPrompt.length,
+      });
 
       return {
         output,
         model: parsed.raw,
         provider: parsed.provider,
+        ...(usage ? { usage } : {}),
         durationMs: Date.now() - start,
         rawText,
       };

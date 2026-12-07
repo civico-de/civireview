@@ -705,11 +705,17 @@ export function formatReviewMarkdown(
   let tokenLine = '';
   if (review.tokenUsage) {
     const tu = review.tokenUsage;
+    const totalInput =
+      tu.inputTokens + (tu.cacheWriteInputTokens ?? 0) + (tu.cachedInputTokens ?? 0);
+    const cacheLabel =
+      totalInput > 0
+        ? ` (${Math.round(((tu.cachedInputTokens ?? 0) / totalInput) * 100)}% cached)`
+        : '';
     const costLabel =
       tu.estimatedUsd !== undefined
         ? ` · ${formatUsd(tu.estimatedUsd)}${usesCliSubscription && tu.estimatedUsd > 0 ? ' (API-equiv.)' : ''}`
         : '';
-    tokenLine = ` · ${tu.totalTokens.toLocaleString('en-US')} tokens${costLabel}`;
+    tokenLine = ` · ${tu.totalTokens.toLocaleString('en-US')} tokens${cacheLabel}${costLabel}`;
   }
 
   const triggerAttr =

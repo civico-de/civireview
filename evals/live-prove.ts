@@ -5,6 +5,7 @@
  *   bun run eval                 plumbing only: real kept stacks, no model
  *   bun run eval --with-model    also replays civicrm/civicrm-core#38258 as a dry run (~$1)
  *   bun run eval --with-model --preset subscription    the same on a logged-in claude CLI
+ *   bun run eval --with-model --preset codex           the same on a logged-in codex CLI (ChatGPT subscription)
  *
  * Plumbing proves that the tool reaches both kept stacks. The model case proves that the
  * review stages use it: the PR's "NOT VERIFIED" points needed the scheduled reminder job (Job.send_reminder),

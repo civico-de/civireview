@@ -32,6 +32,7 @@ export const PRESET_NAMES = [
   'sol',
   'cross-model',
   'subscription',
+  'codex',
   'local-gpu',
 ] as const;
 
@@ -121,6 +122,18 @@ export const PRESETS: Record<PresetName, PresetModels> = {
     verifier: 'claude-cli:claude-opus-5-5',
     verifierNoCandidates: 'claude-cli:claude-sonnet-5-5',
     threadReply: 'claude-cli:claude-sonnet-5-5',
+  },
+  // The models of `terra`, driven through the logged-in `codex` CLI.
+  codex: {
+    triage: 'codex-cli:gpt-6.1-terra',
+    specialists: {
+      correctness: 'codex-cli:gpt-6.1-terra',
+      security: 'codex-cli:gpt-6.1-terra',
+      tests: 'codex-cli:gpt-6.1-terra',
+      ui: 'codex-cli:gpt-6.1-terra',
+    },
+    verifier: 'codex-cli:gpt-6.1-terra',
+    threadReply: 'codex-cli:gpt-6.1-terra',
   },
   'local-gpu': {
     triage: 'openai-compat:local',

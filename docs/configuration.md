@@ -29,6 +29,7 @@ ignore its own markers, so every mention starts a full review.
 | `sol` | `gpt-6.2-sol` | `gpt-6.2-sol` | `gpt-6.2-sol` | `OPENAI_API_KEY` |
 | `cross-model` | Haiku | Sonnet | an OpenAI model | both keys |
 | `subscription` | Sonnet | Sonnet | Opus; Sonnet without candidates | a logged-in `claude` CLI |
+| `codex` | `gpt-6.1-terra` | `gpt-6.1-terra` | `gpt-6.1-terra` | a logged-in `codex` CLI |
 | `local-gpu` | `openai-compat:local` | `opencode-cli:local` | `opencode-cli:local` | `OPENAI_COMPAT_BASE_URL`, `opencode` |
 
 The exact model ids are pinned in `PRESETS` in
