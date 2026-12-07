@@ -28,6 +28,7 @@ type PostedReview = { id: number; node_id: string; body: string; user: { login: 
 type PostedComment = {
   id: number;
   node_id: string;
+  pull_request_review_id?: number | null;
   path: string;
   line: number | null;
   original_line?: number;
@@ -48,7 +49,7 @@ function mockOctokit(reviews: PostedReview[], comments: PostedComment[]) {
         async listReviews() {
           return { data: reviews };
         },
-        async listCommentsForReview() {
+        async listReviewComments() {
           return { data: comments };
         },
       },
@@ -65,9 +66,10 @@ const oldReview = (
   body,
   user: { login: 'civireview' },
 });
-const oldInline = (body = 'old inline body') => ({
+const oldInline = (body = 'old inline body', reviewId = 10) => ({
   id: 20,
   node_id: 'PRRC_20',
+  pull_request_review_id: reviewId,
   path: 'CRM/Contact/BAO/Contact.php',
   line: 11,
   side: 'RIGHT',
@@ -78,7 +80,7 @@ describe('rerender', () => {
   test('updates the matching review and its inline comment through GraphQL', async () => {
     const { octokit, writes } = mockOctokit(
       [oldReview(), { ...oldReview(), id: 11, node_id: 'PRR_11', body: 'unrelated' }],
-      [oldInline()],
+      [oldInline(), { ...oldInline('other review', 11), id: 21, node_id: 'PRRC_21', line: 99 }],
     );
 
     const plan = await planRerender(saved(), octokit, 'civireview');

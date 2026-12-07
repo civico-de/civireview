@@ -91,17 +91,17 @@ export interface RerenderOctokit {
   rest: {
     pulls: {
       listReviews: PublisherOctokit['rest']['pulls']['listReviews'];
-      listCommentsForReview(params: {
+      listReviewComments(params: {
         owner: string;
         repo: string;
         pull_number: number;
-        review_id: number;
         per_page?: number;
         page?: number;
       }): Promise<{
         data: Array<{
           id: number;
           node_id: string;
+          pull_request_review_id?: number | null;
           path: string;
           line?: number | null;
           original_line?: number | null;
@@ -180,11 +180,11 @@ export async function planRerender(
   }
   if (!target.node_id) throw new Error(`Review ${target.id} has no node_id in the response.`);
 
-  const posted = await fetchAllPages((page) =>
-    octokit.rest.pulls
-      .listCommentsForReview({ ...pr, review_id: target.id, per_page: 100, page })
-      .then((r) => r.data),
+  // GitHub's listCommentsForReview omits line/original_line/side; listReviewComments includes them.
+  const allReviewComments = await fetchAllPages((page) =>
+    octokit.rest.pulls.listReviewComments({ ...pr, per_page: 100, page }).then((r) => r.data),
   );
+  const posted = allReviewComments.filter((c) => c.pull_request_review_id === target.id);
   // A review whose inline comments GitHub refused was posted with them in the summary.
   const inlineMovedToSummary =
     posted.length === 0 &&
