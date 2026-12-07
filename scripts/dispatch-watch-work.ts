@@ -362,7 +362,7 @@ async function main(mode: string | undefined) {
       {
         maxPerHour: positive.int().parse(env('MAX_PER_HOUR')),
         maxDailyUsd: positive.parse(env('MAX_DAILY_USD')),
-        reviewBudget: positive.parse(process.env.REVIEW_BUDGET_USD ?? '2'),
+        reviewBudget: positive.parse(process.env.REVIEW_BUDGET_USD ?? '10'),
       },
       now,
       settings.dryRun,

@@ -54,7 +54,7 @@ jobs:
     env:
       MAX_PER_HOUR: ${{ vars.CIVIREVIEW_MAX_PER_HOUR || '10' }}
       MAX_DAILY_USD: ${{ vars.CIVIREVIEW_MAX_DAILY_USD || '15' }}
-      REVIEW_BUDGET_USD: ${{ vars.CIVIREVIEW_REVIEW_BUDGET_USD || '2' }}
+      REVIEW_BUDGET_USD: ${{ vars.CIVIREVIEW_REVIEW_BUDGET_USD || '10' }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       PRESET: ${{ inputs.preset || vars.CIVIREVIEW_PRESET || 'sonnet' }}
       EFFORT: ${{ inputs.effort || vars.CIVIREVIEW_EFFORT || 'auto' }}
