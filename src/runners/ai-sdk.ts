@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -141,9 +142,9 @@ function lenientObjectOutput<T>(schema: z.ZodType<T>, name: string) {
 }
 
 /**
- * Appended to the user prompt of an Anthropic stage in place of a native output format:
- * that format is part of the prompt-cache key, so stages with different schemas would
- * each write the shared prefix again.
+ * Appended to the user prompt of Anthropic/OpenAI stages in place of a native output format:
+ * that format is part of the prompt-cache prefix, so stages with different schemas would
+ * miss the shared prefix cache across triage, specialists, and verifier.
  */
 function jsonReplyInstruction(schema: z.ZodType): string {
   return `\n\nReply with one JSON object and nothing else. It must conform to this JSON Schema:\n${JSON.stringify(z.toJSONSchema(schema))}`;
@@ -239,7 +240,7 @@ export class AiSdkRunner implements StageRunner {
           : {}),
       });
 
-      const promptSchema = parsed.provider === 'anthropic';
+      const promptSchema = parsed.provider === 'anthropic' || parsed.provider === 'openai';
       const userPrompt = promptSchema
         ? `${req.userPrompt}${jsonReplyInstruction(req.schema)}`
         : req.userPrompt;
@@ -248,7 +249,9 @@ export class AiSdkRunner implements StageRunner {
         content: userPrompt,
       };
 
-      let providerOptions: Record<string, Record<string, string | { type: string }>> | undefined;
+      let providerOptions:
+        | Record<string, Record<string, string | boolean | Record<string, string>>>
+        | undefined;
       if (parsed.provider === 'anthropic') {
         // Top-level automatic cacheControl caches the growing multi-turn tool-result
         // history on every step ($0.10/M cache read instead of $2.00/M uncached input).
@@ -258,8 +261,26 @@ export class AiSdkRunner implements StageRunner {
             ...(req.effort ? { effort: req.effort } : {}),
           },
         };
-      } else if (req.effort && parsed.provider === 'openai') {
-        providerOptions = { openai: { reasoningEffort: req.effort } };
+      } else if (parsed.provider === 'openai') {
+        const promptCacheKey = req.sharedPrefix
+          ? `civireview-${createHash('sha256').update(req.sharedPrefix).digest('hex').slice(0, 16)}`
+          : undefined;
+        const isGpt6OrLater = /(?:^|[/:_-])gpt-([6-9]|\d{2,})(?:\b|[.-])/i.test(parsed.modelId);
+        providerOptions = {
+          openai: {
+            // Zod stage schemas use optional (non-nullable) fields, which OpenAI strict mode rejects.
+            strictJsonSchema: false,
+            ...(promptCacheKey
+              ? {
+                  promptCacheKey,
+                  ...(isGpt6OrLater
+                    ? { promptCacheOptions: { ttl: '30m' } }
+                    : { promptCacheRetention: '24h' }),
+                }
+              : {}),
+            ...(req.effort ? { reasoningEffort: req.effort === 'max' ? 'xhigh' : req.effort } : {}),
+          },
+        };
       }
 
       const maxSteps = Math.max(2, req.maxSteps ?? 15);

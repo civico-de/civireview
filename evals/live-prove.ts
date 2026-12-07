@@ -57,8 +57,11 @@ const missing: string[] = [];
 const civikitchen = process.env.CIVIKITCHEN_PATH;
 const ck = civikitchen ? join(resolve(civikitchen), 'scaffold', 'ck') : '';
 if (!civikitchen || !existsSync(ck)) missing.push('CIVIKITCHEN_PATH (a civikitchen checkout)');
-if (values['with-model'] && values.preset !== 'subscription' && !process.env.ANTHROPIC_API_KEY) {
-  missing.push('ANTHROPIC_API_KEY');
+if (values['with-model']) {
+  const needsAnthropic = ['sonnet', 'sonnet-opus', 'cross-model'].includes(values.preset);
+  const needsOpenAi = ['terra', 'sol', 'cross-model'].includes(values.preset);
+  if (needsAnthropic && !process.env.ANTHROPIC_API_KEY) missing.push('ANTHROPIC_API_KEY');
+  if (needsOpenAi && !process.env.OPENAI_API_KEY) missing.push('OPENAI_API_KEY');
 }
 if (missing.length > 0) {
   console.error(`Missing: ${missing.join(', ')}`);

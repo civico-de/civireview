@@ -9,7 +9,7 @@ on:
         type: string
         default: ''
       preset:
-        description: Default model preset (sonnet, sonnet-opus, cross-model, subscription, local-gpu)
+        description: Default model preset (sonnet, sonnet-opus, terra, sol, cross-model, subscription, local-gpu)
         required: false
         type: string
         default: 'sonnet'

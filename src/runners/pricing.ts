@@ -111,7 +111,61 @@ const MODEL_PRICING_RULES: readonly PricingRule[] = [
     },
   },
 
-  // OpenAI GPT-5 / GPT-4o (API + codex-cli + OpenRouter openai/*)
+  // OpenAI GPT-6 / GPT-5 / GPT-4o (API + codex-cli + OpenRouter openai/*)
+  {
+    match: /(?:^|[/:_-])gpt-6(?:\.\d+)?-astra/i,
+    pricing: {
+      inputPerMillion: 8.0,
+      outputPerMillion: 40.0,
+      cacheReadPerMillion: 0.4,
+      cacheWritePerMillion: 8.0,
+    },
+  },
+  {
+    match: /(?:^|[/:_-])gpt-6(?:\.\d+)?-sol/i,
+    pricing: {
+      inputPerMillion: 2.0,
+      outputPerMillion: 10.0,
+      cacheReadPerMillion: 0.1,
+      cacheWritePerMillion: 2.0,
+    },
+  },
+  {
+    match: /(?:^|[/:_-])gpt-6(?:\.\d+)?-terra/i,
+    pricing: {
+      inputPerMillion: 1.0,
+      outputPerMillion: 5.0,
+      cacheReadPerMillion: 0.05,
+      cacheWritePerMillion: 1.0,
+    },
+  },
+  {
+    match: /(?:^|[/:_-])gpt-6(?:\.\d+)?-luna/i,
+    pricing: {
+      inputPerMillion: 0.1,
+      outputPerMillion: 0.5,
+      cacheReadPerMillion: 0.01,
+      cacheWritePerMillion: 0.1,
+    },
+  },
+  {
+    match: /(?:^|[/:_-])gpt-5\.4-mini/i,
+    pricing: {
+      inputPerMillion: 0.75,
+      outputPerMillion: 4.5,
+      cacheReadPerMillion: 0.075,
+      cacheWritePerMillion: 0.75,
+    },
+  },
+  {
+    match: /(?:^|[/:_-])gpt-5\.4(?:\b|-)/i,
+    pricing: {
+      inputPerMillion: 2.5,
+      outputPerMillion: 15.0,
+      cacheReadPerMillion: 0.25,
+      cacheWritePerMillion: 2.5,
+    },
+  },
   {
     match: /(?:^|[/:_-])gpt-5\.2-instant/i,
     pricing: {

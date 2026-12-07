@@ -28,6 +28,8 @@ export type ModelSpec = z.infer<typeof ModelSpecSchema>;
 export const PRESET_NAMES = [
   'sonnet',
   'sonnet-opus',
+  'terra',
+  'sol',
   'cross-model',
   'subscription',
   'local-gpu',
@@ -73,6 +75,28 @@ export const PRESETS: Record<PresetName, PresetModels> = {
     verifier: 'anthropic:claude-opus-5-5',
     verifierNoCandidates: 'anthropic:claude-sonnet-5-5',
     threadReply: 'anthropic:claude-sonnet-5-5',
+  },
+  terra: {
+    triage: 'openai:gpt-6.1-terra',
+    specialists: {
+      correctness: 'openai:gpt-6.1-terra',
+      security: 'openai:gpt-6.1-terra',
+      tests: 'openai:gpt-6.1-terra',
+      ui: 'openai:gpt-6.1-terra',
+    },
+    verifier: 'openai:gpt-6.1-terra',
+    threadReply: 'openai:gpt-6.1-terra',
+  },
+  sol: {
+    triage: 'openai:gpt-6.2-sol',
+    specialists: {
+      correctness: 'openai:gpt-6.2-sol',
+      security: 'openai:gpt-6.2-sol',
+      tests: 'openai:gpt-6.2-sol',
+      ui: 'openai:gpt-6.2-sol',
+    },
+    verifier: 'openai:gpt-6.2-sol',
+    threadReply: 'openai:gpt-6.2-sol',
   },
   'cross-model': {
     triage: 'anthropic:claude-haiku-5-5',

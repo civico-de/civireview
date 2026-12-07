@@ -25,6 +25,8 @@ ignore its own markers, so every mention starts a full review.
 | --- | --- | --- | --- | --- |
 | `sonnet` (default) | Sonnet | Sonnet | Sonnet | `ANTHROPIC_API_KEY` |
 | `sonnet-opus` | Sonnet | Sonnet | Opus; Sonnet without candidates | `ANTHROPIC_API_KEY` |
+| `terra` | `gpt-6.1-terra` | `gpt-6.1-terra` | `gpt-6.1-terra` | `OPENAI_API_KEY` |
+| `sol` | `gpt-6.2-sol` | `gpt-6.2-sol` | `gpt-6.2-sol` | `OPENAI_API_KEY` |
 | `cross-model` | Haiku | Sonnet | an OpenAI model | both keys |
 | `subscription` | Sonnet | Sonnet | Opus; Sonnet without candidates | a logged-in `claude` CLI |
 | `local-gpu` | `openai-compat:local` | `opencode-cli:local` | `opencode-cli:local` | `OPENAI_COMPAT_BASE_URL`, `opencode` |
