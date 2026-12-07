@@ -19,6 +19,7 @@ function oldReviewBody(headSha: string, verdict: FinalReview['verdict']): string
 interface MockThread {
   id: string;
   isResolved: boolean;
+  isOutdated?: boolean;
   reviewId: number;
   author: string;
   commentId?: string;
@@ -52,6 +53,7 @@ function collapseOctokit(
         const nodes = (pages[pageIndex] ?? []).map((t) => ({
           id: t.id,
           isResolved: t.isResolved,
+          isOutdated: t.isOutdated ?? true,
           comments: {
             nodes: [
               {
@@ -336,11 +338,12 @@ describe('collapsing earlier reviews', () => {
       {
         pages: [
           [
-            { id: 'PRRT_1', isResolved: false, reviewId: 1, author: BOT },
-            { id: 'PRRT_2', isResolved: true, reviewId: 2, author: BOT },
-            { id: 'PRRT_3', isResolved: false, reviewId: 3, author: 'alice' },
-            { id: 'PRRT_4', isResolved: false, reviewId: 4, author: BOT },
-            { id: 'PRRT_new', isResolved: false, reviewId: 900, author: BOT },
+            { id: 'PRRT_1', isResolved: false, isOutdated: true, reviewId: 1, author: BOT },
+            { id: 'PRRT_2', isResolved: true, isOutdated: true, reviewId: 2, author: BOT },
+            { id: 'PRRT_active', isResolved: false, isOutdated: false, reviewId: 2, author: BOT },
+            { id: 'PRRT_3', isResolved: false, isOutdated: true, reviewId: 3, author: 'alice' },
+            { id: 'PRRT_4', isResolved: false, isOutdated: true, reviewId: 4, author: BOT },
+            { id: 'PRRT_new', isResolved: false, isOutdated: true, reviewId: 900, author: BOT },
           ],
           [{ id: 'PRRT_5', isResolved: false, reviewId: 2, author: 'CiviReview-Bot' }],
         ],
@@ -425,6 +428,15 @@ describe('collapsing earlier reviews', () => {
               author: BOT,
               commentId: 'PRRC_2',
               commentBody: alreadyCollapsed,
+            },
+            {
+              id: 'PRRT_active',
+              isResolved: false,
+              isOutdated: false,
+              reviewId: 1,
+              author: BOT,
+              commentId: 'PRRC_active',
+              commentBody: '**[MEDIUM] Still open bug**',
             },
             {
               id: 'PRRT_3',

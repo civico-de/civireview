@@ -275,6 +275,7 @@ export const LIST_REVIEW_THREADS_QUERY = `query ($owner: String!, $repo: String!
         nodes {
           id
           isResolved
+          isOutdated
           comments(first: 1) {
             nodes {
               id
@@ -298,6 +299,7 @@ export const RESOLVE_REVIEW_THREAD_MUTATION = `mutation ($threadId: ID!) {
 interface ReviewThreadNode {
   id: string;
   isResolved: boolean;
+  isOutdated?: boolean;
   comments?: {
     nodes?: Array<{
       id?: string | null;
@@ -363,7 +365,8 @@ async function resolveEarlierReviewThreads(
   const resolved: string[] = [];
   let resolveForbidden = false;
   for (const thread of threads) {
-    if (thread.isResolved) continue;
+    // Leave resolved threads untouched and keep still-active (non-outdated) threads open.
+    if (thread.isResolved || !thread.isOutdated) continue;
     const root = thread.comments?.nodes?.[0];
     const reviewId = root?.pullRequestReview?.databaseId;
     if (
