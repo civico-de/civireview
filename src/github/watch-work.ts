@@ -154,6 +154,7 @@ export async function discoverWork({
       seenKeys,
       orgMembershipCache,
       prCommentsCache,
+      logger: options.logger,
     });
   } else {
     const res = await pollNotificationMentions({

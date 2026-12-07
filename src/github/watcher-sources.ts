@@ -18,6 +18,28 @@ export function splitOwnerRepo(fullName: string): { owner: string; repo: string 
 
 const MAX_COMMENT_PAGES = 5;
 
+function isServerError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  return typeof status === 'number' && status >= 500 && status < 600;
+}
+
+async function withServerErrorRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 2,
+  delayMs = 200,
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isServerError(err) || attempt >= maxRetries) throw err;
+      attempt++;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
+    }
+  }
+}
+
 export async function fetchPagedIssueComments(
   octokit: WatcherOctokit,
   owner: string,
@@ -26,13 +48,15 @@ export async function fetchPagedIssueComments(
 ): Promise<WatcherCommentItem[]> {
   const all: WatcherCommentItem[] = [];
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
-    const res = await octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: prNumber,
-      per_page: 100,
-      ...(page > 1 ? { page } : {}),
-    });
+    const res = await withServerErrorRetry(() =>
+      octokit.rest.issues.listComments({
+        owner,
+        repo,
+        issue_number: prNumber,
+        per_page: 100,
+        ...(page > 1 ? { page } : {}),
+      }),
+    );
     all.push(...res.data);
     if (res.data.length < 100) break;
   }
@@ -47,13 +71,15 @@ export async function fetchPagedReviewComments(
 ): Promise<WatcherCommentItem[]> {
   const all: WatcherCommentItem[] = [];
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
-    const res = await octokit.rest.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-      ...(page > 1 ? { page } : {}),
-    });
+    const res = await withServerErrorRetry(() =>
+      octokit.rest.pulls.listReviewComments({
+        owner,
+        repo,
+        pull_number: prNumber,
+        per_page: 100,
+        ...(page > 1 ? { page } : {}),
+      }),
+    );
     all.push(...res.data);
     if (res.data.length < 100) break;
   }
@@ -201,6 +227,7 @@ export interface PollSearchOptions {
   seenKeys: Set<string>;
   orgMembershipCache?: Map<string, boolean>;
   prCommentsCache?: Map<string, PrCommentsCacheEntry>;
+  logger?: { warn(message: string): void };
 }
 
 /**
@@ -306,21 +333,28 @@ export async function pollSearchMentions(options: PollSearchOptions): Promise<Wa
     }
 
     for (const prNumber of prNumbers) {
-      const found = await collectMatchingCommentsForPr({
-        octokit,
-        repoFullName,
-        owner: split.owner,
-        repo: split.repo,
-        prNumber,
-        trigger,
-        policy,
-        maxCommentAgeMinutes,
-        nowMs,
-        seenKeys,
-        orgMembershipCache,
-        prCommentsCache,
-      });
-      mentions.push(...found);
+      try {
+        const found = await collectMatchingCommentsForPr({
+          octokit,
+          repoFullName,
+          owner: split.owner,
+          repo: split.repo,
+          prNumber,
+          trigger,
+          policy,
+          maxCommentAgeMinutes,
+          nowMs,
+          seenKeys,
+          orgMembershipCache,
+          prCommentsCache,
+        });
+        mentions.push(...found);
+      } catch (err) {
+        if (!isServerError(err)) throw err;
+        options.logger?.warn(
+          `Skipping ${repoFullName}#${prNumber} after GitHub server error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 
@@ -341,6 +375,7 @@ export interface PollNotificationsOptions {
   lastModified?: string;
   orgMembershipCache?: Map<string, boolean>;
   prCommentsCache?: Map<string, PrCommentsCacheEntry>;
+  logger?: { warn(message: string): void };
 }
 
 /** What one notifications poll returned, before any filter: shows why a mention was not seen. */

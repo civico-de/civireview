@@ -132,4 +132,30 @@ describe('search mode reads the repository comment lists', () => {
     expect(mentions.map((m) => m.prNumber)).toEqual([10]);
     expect(calls.stateReads.toSorted()).toEqual([20, 30]);
   });
+
+  test('retries transient 502s and skips a PR that keeps returning 502 without aborting the poll', async () => {
+    const { octokit } = client();
+    const warnings: string[] = [];
+    let pr20Attempts = 0;
+    const origListReviewComments = octokit.rest.pulls.listReviewComments;
+    octokit.rest.pulls.listReviewComments = async (params) => {
+      if (params.pull_number === 20) {
+        pr20Attempts++;
+        if (pr20Attempts === 1) throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+      }
+      if (params.pull_number === 30) {
+        throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+      }
+      return origListReviewComments(params);
+    };
+
+    const mentions = await poll(octokit, {
+      maxCommentAgeMinutes: 1440,
+      logger: { warn: (msg: string) => warnings.push(msg) },
+    });
+
+    expect(pr20Attempts).toBe(2);
+    expect(mentions.map((m) => m.prNumber).toSorted()).toEqual([10, 20]);
+    expect(warnings).toEqual(['Skipping o/r#30 after GitHub server error: Bad Gateway']);
+  });
 });
