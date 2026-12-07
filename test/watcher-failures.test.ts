@@ -102,7 +102,15 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
       // The stages before the failure cost 0.4.
       if (pipelineError && opts.usage) opts.usage.estimatedUsd = 0.4;
       if (pipelineError) throw pipelineError;
-      return { verdict: 'NO_ISSUES_FOUND', tokenUsage: { estimatedUsd: 1.5 } };
+      return {
+        repo: 'o/r',
+        prNumber: 7,
+        headSha: 'abc1234',
+        verdict: 'NO_ISSUES_FOUND',
+        findings: [],
+        notVerified: [],
+        tokenUsage: { estimatedUsd: 1.5 },
+      };
     },
     publishReview: async (opts: { commentId?: number }) => {
       if (opts.commentId === 101) throw new Error('HTTP 403 Resource not accessible');
