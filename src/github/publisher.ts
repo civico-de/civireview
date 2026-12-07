@@ -236,12 +236,34 @@ export function collapseReviewBody(oldBody: string, newReviewUrl: string, newDat
 }
 
 /**
+ * Wraps an earlier inline comment body when GitHub denies ResolveReviewThread
+ * (e.g. bot account without triage/write access on the repository).
+ */
+export function collapseInlineCommentBody(
+  oldBody: string,
+  newReviewUrl: string,
+  newDate: string,
+): string {
+  return (
+    `Superseded by [the review of ${newDate}](${newReviewUrl})\n\n` +
+    `<details><summary>Earlier comment</summary>\n\n` +
+    `${oldBody.trimEnd()}\n\n</details>\n${COLLAPSED_MARKER}`
+  );
+}
+
+/**
  * Collapses the poster's earlier civireview reviews on the PR. Cosmetic step after posting:
  * every failure is logged and never fails the run.
  */
 export const UPDATE_REVIEW_MUTATION = `mutation ($id: ID!, $body: String!) {
   updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
     pullRequestReview { id }
+  }
+}`;
+
+export const UPDATE_REVIEW_COMMENT_MUTATION = `mutation ($id: ID!, $body: String!) {
+  updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
+    pullRequestReviewComment { id }
   }
 }`;
 
@@ -255,6 +277,8 @@ export const LIST_REVIEW_THREADS_QUERY = `query ($owner: String!, $repo: String!
           isResolved
           comments(first: 1) {
             nodes {
+              id
+              body
               author { login }
               pullRequestReview { databaseId }
             }
@@ -276,6 +300,8 @@ interface ReviewThreadNode {
   isResolved: boolean;
   comments?: {
     nodes?: Array<{
+      id?: string | null;
+      body?: string | null;
       author?: { login?: string | null } | null;
       pullRequestReview?: { databaseId?: number | null } | null;
     } | null>;
@@ -293,11 +319,18 @@ interface ReviewThreadsPage {
   } | null;
 }
 
+function isResolvePermissionError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  return status === 403 || /does not have the correct permissions|forbidden/i.test(String(err));
+}
+
 async function resolveEarlierReviewThreads(
   octokit: PublisherOctokit,
   pr: { owner: string; repo: string; prNumber: number },
   earlierReviewIds: Set<number>,
   login: string,
+  newReviewUrl: string,
+  date: string,
   warn: (msg: string) => void,
 ): Promise<string[]> {
   const { graphql } = octokit;
@@ -328,6 +361,7 @@ async function resolveEarlierReviewThreads(
   }
 
   const resolved: string[] = [];
+  let resolveForbidden = false;
   for (const thread of threads) {
     if (thread.isResolved) continue;
     const root = thread.comments?.nodes?.[0];
@@ -339,12 +373,35 @@ async function resolveEarlierReviewThreads(
     ) {
       continue;
     }
+    if (!resolveForbidden) {
+      try {
+        await graphql.call(octokit, RESOLVE_REVIEW_THREAD_MUTATION, { threadId: thread.id });
+        resolved.push(thread.id);
+        continue;
+      } catch (err) {
+        if (isResolvePermissionError(err)) {
+          resolveForbidden = true;
+          warn(
+            `No permission to resolve review threads; collapsing earlier inline comments instead: ${String(err)}${permissionHeaders(err)}`,
+          );
+        } else {
+          warn(
+            `Could not resolve earlier review thread ${thread.id}: ${String(err)}${permissionHeaders(err)}`,
+          );
+          continue;
+        }
+      }
+    }
+    // Fallback when ResolveReviewThread is forbidden: collapse the bot's own root comment.
+    if (!root?.id || !root.body || COLLAPSED_RE.test(root.body)) continue;
     try {
-      await graphql.call(octokit, RESOLVE_REVIEW_THREAD_MUTATION, { threadId: thread.id });
-      resolved.push(thread.id);
+      await graphql.call(octokit, UPDATE_REVIEW_COMMENT_MUTATION, {
+        id: root.id,
+        body: collapseInlineCommentBody(root.body, newReviewUrl, date),
+      });
     } catch (err) {
       warn(
-        `Could not resolve earlier review thread ${thread.id}: ${String(err)}${permissionHeaders(err)}`,
+        `Could not collapse earlier inline comment ${root.id}: ${String(err)}${permissionHeaders(err)}`,
       );
     }
   }
@@ -417,6 +474,8 @@ async function collapseEarlierReviews(
     pr,
     new Set(earlierOwn.map((r) => r.id)),
     login,
+    posted.html_url,
+    date,
     warn,
   );
   return { collapsedReviewIds, resolvedThreadIds };

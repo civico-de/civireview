@@ -21,6 +21,8 @@ interface MockThread {
   isResolved: boolean;
   reviewId: number;
   author: string;
+  commentId?: string;
+  commentBody?: string;
 }
 
 function collapseOctokit(
@@ -30,10 +32,12 @@ function collapseOctokit(
   threadOpts?: {
     pages?: MockThread[][];
     failThreadIds?: string[];
+    failThreadError?: Error;
     failListThreads?: Error;
   },
 ) {
   const updates: Array<{ review_id: number; body: string }> = [];
+  const commentUpdates: Array<{ comment_id: string; body: string }> = [];
   const resolved: string[] = [];
   const calls: string[] = [];
   const octokit: PublisherOctokit = {
@@ -51,6 +55,8 @@ function collapseOctokit(
           comments: {
             nodes: [
               {
+                id: t.commentId ?? `PRRC_${t.id}`,
+                body: t.commentBody ?? 'Earlier finding body',
                 author: { login: t.author },
                 pullRequestReview: { databaseId: t.reviewId },
               },
@@ -74,6 +80,7 @@ function collapseOctokit(
       }
       if (query.includes('resolveReviewThread')) {
         const threadId = String(variables.threadId);
+        if (threadOpts?.failThreadError) throw threadOpts.failThreadError;
         if (threadOpts?.failThreadIds?.includes(threadId)) {
           throw failResponse
             ? Object.assign(new Error('Forbidden'), {
@@ -84,6 +91,10 @@ function collapseOctokit(
         }
         resolved.push(threadId);
         return { resolveReviewThread: { thread: { id: threadId, isResolved: true } } };
+      }
+      if (query.includes('updatePullRequestReviewComment')) {
+        commentUpdates.push({ comment_id: String(variables.id), body: String(variables.body) });
+        return {};
       }
       expect(query).toContain('updatePullRequestReview');
       const reviewId = Number(String(variables.id).replace('PRR_', ''));
@@ -121,7 +132,7 @@ function collapseOctokit(
       },
     },
   };
-  return { octokit, updates, resolved, calls };
+  return { octokit, updates, commentUpdates, resolved, calls };
 }
 
 function publishWith(octokit: PublisherOctokit, warnings: string[] = [], dryRun = false) {
@@ -386,5 +397,61 @@ describe('collapsing earlier reviews', () => {
     expect(warnings).toEqual([
       'Could not list review threads to resolve earlier ones: Error: GraphQL unavailable',
     ]);
+  });
+
+  test('when ResolveReviewThread is forbidden, earlier inline comments are collapsed in place', async () => {
+    const warnings: string[] = [];
+    const alreadyCollapsed =
+      'Superseded by [the review of 2026-11-23](https://example.org)\n\n<details><summary>Earlier comment</summary>\n\nold\n\n</details>\n<!-- civireview:collapsed -->';
+    const { octokit, commentUpdates, resolved } = collapseOctokit(
+      [{ id: 1, body: oldReviewBody('1111111aaaa', 'ISSUES_FOUND'), user: { login: BOT } }],
+      [],
+      undefined,
+      {
+        pages: [
+          [
+            {
+              id: 'PRRT_1',
+              isResolved: false,
+              reviewId: 1,
+              author: BOT,
+              commentId: 'PRRC_1',
+              commentBody: '**[MEDIUM] Old bug**',
+            },
+            {
+              id: 'PRRT_2',
+              isResolved: false,
+              reviewId: 1,
+              author: BOT,
+              commentId: 'PRRC_2',
+              commentBody: alreadyCollapsed,
+            },
+            {
+              id: 'PRRT_3',
+              isResolved: false,
+              reviewId: 1,
+              author: BOT,
+              commentId: 'PRRC_3',
+              commentBody: '**[LOW] Second old bug**',
+            },
+          ],
+        ],
+        failThreadError: new Error(
+          'civireview does not have the correct permissions to execute `ResolveReviewThread`',
+        ),
+      },
+    );
+
+    const res = await publishWith(octokit, warnings);
+
+    expect(res.posted).toBe(true);
+    expect(resolved).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('collapsing earlier inline comments instead');
+    expect(commentUpdates.map((u) => u.comment_id)).toEqual(['PRRC_1', 'PRRC_3']);
+    expect(commentUpdates[0]!.body).toContain(
+      `Superseded by [the review of 2026-11-24](${NEW_URL})`,
+    );
+    expect(commentUpdates[0]!.body).toContain('**[MEDIUM] Old bug**');
   });
 });
