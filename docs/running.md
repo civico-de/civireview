@@ -50,6 +50,7 @@ all work.
 | --- | --- |
 | `@civireview` | review the changes since the last civireview review of this PR |
 | `@civireview full` | review the whole PR (`--full` also works) |
+| `@civireview <instructions>` | review the whole PR with custom focus instructions (also `--prompt` on the CLI) |
 | `@civireview --page civicrm/admin/extensions` | probe this route in the browser A/B; repeatable |
 | `@civireview --include browser,ui` | run only these checks and lenses |
 | `@civireview --exclude tests,lifecycle` | skip these checks and lenses |

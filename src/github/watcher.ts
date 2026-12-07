@@ -727,6 +727,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           await cleanup();
         }
       } else {
+        const focusPrompt = mention.question.trim() || undefined;
         const effectiveConfig = applyMentionFlagsToConfig(options.config, mention.flags, {
           lockModels,
         });
@@ -738,7 +739,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             repo: mention.repo,
             prNumber: mention.prNumber,
             githubToken: token,
-            incremental: !mention.flags.full,
+            incremental: !mention.flags.full && !focusPrompt,
             mediaDir: options.mediaDir,
             expectedHeadSha: ci?.headSha,
             statePath,
@@ -746,7 +747,6 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         options.logger?.info(
           `Collected evidence for ${mention.repoFullName}#${mention.prNumber}: ${bundle.diffFiles.length} file(s), A/B=${bundle.abReport.executed ? `executed (${bundle.abReport.checks.length} check(s))` : 'skipped'}`,
         );
-
         try {
           if (ci) {
             const current = await readCi(octokit, mention);
@@ -759,14 +759,15 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
               continue;
             }
           }
-          const markers = extractAllReviewedMarkers(bundle.comments, botLogin);
-          const alreadyTriggered = markers.some((m) => m.triggerCommentId === mention.commentId);
-          const sameHeadAlreadyReviewed =
-            !mention.flags.full &&
-            Boolean(bundle.pr.lastReviewedHeadSha) &&
-            bundle.pr.lastReviewedHeadSha === bundle.pr.headSha;
-
-          if (alreadyTriggered || sameHeadAlreadyReviewed) {
+          const duplicate =
+            extractAllReviewedMarkers(bundle.comments, botLogin).some(
+              (m) => m.triggerCommentId === mention.commentId,
+            ) ||
+            (!mention.flags.full &&
+              !focusPrompt &&
+              Boolean(bundle.pr.headSha) &&
+              bundle.pr.lastReviewedHeadSha === bundle.pr.headSha);
+          if (duplicate) {
             options.logger?.info(
               `Skipping duplicate review for ${mention.repoFullName}#${mention.prNumber} (head ${bundle.pr.headSha.slice(0, 7)} already reviewed; use --full to force re-review).`,
             );
@@ -781,6 +782,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
               liveUrls: urls,
               composeFiles,
               browser,
+              focusPrompt,
               logger: options.logger,
               usage,
             });
@@ -965,9 +967,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   };
 }
 
-/**
- * Starts the `civireview watch` polling loop (or runs a single pass when `once: true`).
- */
+/** Starts the `civireview watch` polling loop (or runs a single pass when `once: true`). */
 export async function runWatcher(options: WatcherOptions): Promise<WatcherPassResult | void> {
   if (options.once || options.checkOnly || options.planWork || options.workItem) {
     return await runWatcherOnce(options);

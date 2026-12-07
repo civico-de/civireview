@@ -85,6 +85,7 @@ Common Options:
   --exclude <csv>           Skip listed checks/lenses (repeatable or comma-separated)
   --demo                    Enable interactive ck demo run
   --full                    Ignore incremental marker and review full PR diff
+  --prompt <text>           Focus instructions for the review stages
   --dry-run                 Print formatted output instead of posting to GitHub
   --out <path>              Output directory or file path
   --browser-media-dir <dir> Collect browser screenshots and recordings for this run
@@ -331,6 +332,7 @@ async function main(): Promise<void> {
       review: { type: 'string' },
       reply: { type: 'string' },
       question: { type: 'string' },
+      prompt: { type: 'string' },
       'comment-id': { type: 'string' },
       'body-env': { type: 'string' },
       trigger: { type: 'string' },
@@ -508,6 +510,7 @@ async function main(): Promise<void> {
       config,
       cwd,
       liveUrls: bundle.abReport.browserDiff?.urls,
+      focusPrompt: values.prompt?.trim() || undefined,
       logger: {
         info: (msg) => console.error(`[civireview] ${msg}`),
         warn: (msg) => console.error(`[civireview:warn] ${msg}`),
@@ -715,6 +718,8 @@ async function main(): Promise<void> {
     const tempScreenshotDir = outDir ? undefined : mkdtempSync(join(tmpdir(), 'civireview-pr-'));
     const effectiveOutDir = outDir ?? tempScreenshotDir;
 
+    const focusPrompt = values.prompt?.trim() || undefined;
+    const forceFull = Boolean(values.full || focusPrompt);
     const { bundle, filteredPatch, urls, composeFiles, browser, cleanup } = await collectEvidence({
       repoRoot: cwd,
       config,
@@ -723,13 +728,13 @@ async function main(): Promise<void> {
       owner,
       repo,
       prNumber,
-      incremental: !values.full,
+      incremental: !forceFull,
     });
 
     try {
       const dryRun = values['dry-run'] || !config.review.autoPost;
       if (
-        !values.full &&
+        !forceFull &&
         !dryRun &&
         bundle.pr.lastReviewedHeadSha &&
         bundle.pr.lastReviewedHeadSha === bundle.pr.headSha
@@ -748,6 +753,7 @@ async function main(): Promise<void> {
         liveUrls: urls,
         composeFiles,
         browser,
+        focusPrompt,
         logger: {
           info: (msg) => console.error(`[civireview] ${msg}`),
           warn: (msg) => console.error(`[civireview:warn] ${msg}`),
@@ -839,6 +845,7 @@ async function main(): Promise<void> {
         liveUrls: urls,
         composeFiles,
         browser,
+        focusPrompt: values.prompt?.trim() || undefined,
         logger: {
           info: (msg) => console.error(`[civireview] ${msg}`),
           warn: (msg) => console.error(`[civireview:warn] ${msg}`),

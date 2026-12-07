@@ -78,6 +78,8 @@ On GitHub, the civireview bot starts a review when a comment mentions it:
 @civireview                      review what changed since the last civireview review
 @civireview retriage             reassess failed CI and update the CI comment
 @civireview full                 review the whole PR
+@civireview focus on the upgrade path
+                                 review the whole PR with custom focus instructions
 @civireview --page civicrm/admin/extensions
                                  probe this route in the browser A/B
 @civireview why?                 inside a review thread: answer in that thread

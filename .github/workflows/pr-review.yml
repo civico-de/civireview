@@ -135,6 +135,7 @@ jobs:
       comment_id: ${{ steps.gate.outputs.comment_id }}
       is_review_reply: ${{ steps.gate.outputs.is_review_reply }}
       reply_question: ${{ steps.gate.outputs.reply_question }}
+      review_prompt: ${{ steps.gate.outputs.review_prompt }}
       preset: ${{ steps.gate.outputs.preset }}
       effort: ${{ steps.gate.outputs.effort }}
       model: ${{ steps.gate.outputs.model }}
@@ -343,15 +344,17 @@ jobs:
             core.setOutput('head_sha', pr.head.sha);
             core.setOutput('is_private', String(isPrivate));
             core.setOutput('comment_id', commentId);
+            const reviewPrompt = !isReviewReply ? String(parsed.question || '').trim() : '';
             core.setOutput('is_review_reply', String(isReviewReply));
             core.setOutput('reply_question', isReviewReply ? String(parsed.question || '') : '');
+            core.setOutput('review_prompt', reviewPrompt);
             core.setOutput('preset', flags.preset || process.env.INPUT_PRESET || 'sonnet');
             core.setOutput('effort', flags.effort || process.env.INPUT_EFFORT || 'auto');
             core.setOutput('model', flags.model || process.env.INPUT_MODEL || '');
             core.setOutput('verifier', flags.verifier || process.env.INPUT_VERIFIER || '');
             core.setOutput('ab', flags.ab !== undefined ? String(flags.ab) : String(process.env.INPUT_AB_ENABLED !== 'false'));
             core.setOutput('demo', flags.demo !== undefined ? String(flags.demo) : String(process.env.INPUT_DEMO === 'true'));
-            core.setOutput('full', String(Boolean(flags.full)));
+            core.setOutput('full', String(Boolean(flags.full || reviewPrompt)));
             core.setOutput('browser', flags.browser !== undefined ? String(flags.browser) : 'true');
             core.setOutput('include', mergedInclude);
             core.setOutput('exclude', mergedExclude);
@@ -556,6 +559,7 @@ jobs:
           COMMENT_ID: ${{ needs.authorize.outputs.comment_id }}
           IS_REVIEW_REPLY: ${{ needs.authorize.outputs.is_review_reply }}
           REPLY_QUESTION: ${{ needs.authorize.outputs.reply_question }}
+          REVIEW_PROMPT: ${{ needs.authorize.outputs.review_prompt }}
           PRESET_VAL: ${{ needs.authorize.outputs.preset }}
           EFFORT_VAL: ${{ needs.authorize.outputs.effort }}
           MODEL_VAL: ${{ needs.authorize.outputs.model }}
@@ -592,6 +596,7 @@ jobs:
             if [ -n "$VERIFIER_VAL" ]; then ARGS+=(--verifier "$VERIFIER_VAL"); fi
             if [ -n "$INCLUDE_VAL" ]; then ARGS+=(--include "$INCLUDE_VAL"); fi
             if [ -n "$EXCLUDE_VAL" ]; then ARGS+=(--exclude "$EXCLUDE_VAL"); fi
+            if [ -n "$REVIEW_PROMPT" ]; then ARGS+=(--prompt "$REVIEW_PROMPT"); fi
           fi
           bun run "$PWD/civireview-tool/bin/civireview.ts" "${ARGS[@]}"
 

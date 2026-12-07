@@ -99,6 +99,7 @@ export interface RunReviewPipelineOptions {
   composeFiles?: { A?: string; B?: string };
   /** The `ck` launcher that has `ck steps`, and the CMS sites kept with the change applied. */
   browser?: { ck: string[]; cmsSites: Array<{ cms: string; url: string }>; mediaDir?: string };
+  focusPrompt?: string;
   /** Filled stage by stage, so a caller can read the cost of a review that threw. */
   usage?: TokenUsageTotals;
 }
@@ -340,7 +341,12 @@ export async function runReviewPipeline(options: RunReviewPipelineOptions): Prom
 
   const headWorktree = await materializeHeadWorktree(cwd, bundle.pr.headSha);
   const effectiveCwd = headWorktree.effectiveCwd;
-  const sharedPrefix = buildSharedEvidencePrefix(bundle, filteredPatch, headWorktree.atHeadSha);
+  const sharedPrefix = buildSharedEvidencePrefix(
+    bundle,
+    filteredPatch,
+    headWorktree.atHeadSha,
+    options.focusPrompt,
+  );
 
   try {
     return await executeReviewPipeline({
@@ -954,25 +960,13 @@ async function executeReviewPipeline(
   });
 }
 
-/**
- * Generates an interactive follow-up reply for an inline `@civireview` thread comment.
- */
 export async function runThreadReply(options: RunThreadReplyOptions): Promise<ThreadReplyOutput> {
   const { bundle, filteredPatch, threadContext, config, cwd } = options;
   const registry = options.registry ?? createRunnerRegistry();
-
-  const mcpScope = resolveMcpScope({
-    isPrivateRepo: bundle.pr.isPrivateRepo,
-    config,
-  });
+  const mcpScope = resolveMcpScope({ isPrivateRepo: bundle.pr.isPrivateRepo, config });
   const sharedPrefix = buildSharedEvidencePrefix(bundle, filteredPatch);
   const prompt = buildThreadReplyPrompt(threadContext);
-
-  const replyEffort = resolveStageEffort({
-    stage: 'threadReply',
-    config,
-    bundle,
-  });
+  const replyEffort = resolveStageEffort({ stage: 'threadReply', config, bundle });
 
   const res = await runStage(
     {
