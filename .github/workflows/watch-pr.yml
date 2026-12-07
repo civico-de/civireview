@@ -71,9 +71,13 @@ jobs:
           printf 'pr_key=%s~%s\n' "$repo" "$(jq -r '.prNumber' <<< "$ITEM")" >> "$GITHUB_OUTPUT"
 
       - name: Check public target visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --max-time 30 "$GITHUB_API_URL/repos/$TARGET_REPO" |
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$TARGET_REPO" |
             jq -e --arg repo "$TARGET_REPO" '
               .private == false and .visibility == "public" and
               (.full_name | ascii_downcase) == ($repo | ascii_downcase)' > /dev/null
