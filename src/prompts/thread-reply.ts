@@ -1,4 +1,4 @@
-import { ANTI_INJECTION_RULES, EVIDENCE_DISCIPLINE_RULES, wrapUntrustedData } from './shared.ts';
+import { wrapUntrustedData } from './shared.ts';
 import type { StagePromptPair } from './triage.ts';
 
 export interface ThreadReplyInput {
@@ -13,10 +13,6 @@ export interface ThreadReplyInput {
 
 export function buildThreadReplyPrompt(input: ThreadReplyInput): StagePromptPair {
   const systemPrompt = `You are civireview responding to a follow-up question on an existing PR review thread.
-
-${ANTI_INJECTION_RULES}
-
-${EVIDENCE_DISCIPLINE_RULES}
 
 RESPONSE RULES:
 - Be concise, technical, and respectful.

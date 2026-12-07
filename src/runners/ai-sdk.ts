@@ -191,12 +191,18 @@ export class AiSdkRunner implements StageRunner {
 
     try {
       const extraMcpTools: ToolSet = Object.assign({}, ...extraMcpHandles.map((h) => h.tools));
-      const tools: ToolSet = {
+      const mergedTools: ToolSet = {
         ...repoTools,
         ...mcpHandle.tools,
         ...extraMcpTools,
         ...(req.liveStacks ? liveProbeTool(req.liveStacks) : {}),
       };
+      // Sort tool keys deterministically so MCP tool discovery order cannot bust the prompt cache.
+      const tools: ToolSet = Object.fromEntries(
+        Object.keys(mergedTools)
+          .toSorted()
+          .map((k) => [k, mergedTools[k]!]),
+      );
 
       // Put the shared PR evidence prefix FIRST with cacheControl so all stages
       // sharing the same model + tool definitions (e.g. sequential Stage 1 specialists)

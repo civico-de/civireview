@@ -1,20 +1,9 @@
 import type { TriageOutput } from '../engine/schemas.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
-import {
-  ADR_0011_ZERO_NIT_RULES,
-  ANTI_INJECTION_RULES,
-  EVIDENCE_DISCIPLINE_RULES,
-} from './shared.ts';
 import type { StagePromptPair } from './triage.ts';
 
 export function buildTestsPrompt(bundle: EvidenceBundle, triage: TriageOutput): StagePromptPair {
   const systemPrompt = `You are the CiviCRM Tests & Verification specialist reviewer (lens: 'tests').
-
-${ANTI_INJECTION_RULES}
-
-${ADR_0011_ZERO_NIT_RULES}
-
-${EVIDENCE_DISCIPLINE_RULES}
 
 TEST QUALITY & A/B PROOF AUDIT:
 1. Red-on-A / Green-on-B Proof-of-Fix:

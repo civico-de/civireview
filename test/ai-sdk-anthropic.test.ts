@@ -9,6 +9,8 @@ import type { StageRequest } from '../src/runners/types.ts';
 const Schema = z.object({ verdict: z.string() });
 
 type MessagesBody = {
+  system?: Array<{ type: string; text?: string; cache_control?: { type: string; ttl?: string } }>;
+  cache_control?: { type: string; ttl?: string };
   messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }>;
   tools?: Array<{ name: string }>;
   tool_choice?: unknown;
@@ -104,6 +106,28 @@ describe('AiSdkRunner against the Anthropic Messages API', () => {
 
     expect(requests[1]!.tools).toEqual(requests[0]!.tools);
     expect(requests[1]!.output_config).toEqual(requests[0]!.output_config);
+  });
+
+  test('sets ephemeral cache breakpoints on sharedPrefix, systemPrompt, and top-level with sorted tools', async () => {
+    replies.push('{"verdict":"ok"}');
+
+    await new AiSdkRunner().run(request());
+
+    const body = requests[0]!;
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    expect(body.system).toHaveLength(2);
+    expect(body.system![0]).toMatchObject({
+      type: 'text',
+      text: 'SHARED PREFIX',
+      cache_control: { type: 'ephemeral' },
+    });
+    expect(body.system![1]).toMatchObject({
+      type: 'text',
+      text: 'SYSTEM PROMPT',
+      cache_control: { type: 'ephemeral' },
+    });
+    const toolNames = (body.tools ?? []).map((t) => t.name);
+    expect(toolNames).toEqual(toolNames.toSorted());
   });
 
   test('a reply wrapped in prose is accepted without a second request', async () => {

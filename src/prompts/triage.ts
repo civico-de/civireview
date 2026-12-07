@@ -1,5 +1,4 @@
 import type { EvidenceBundle } from '../evidence/types.ts';
-import { ANTI_INJECTION_RULES, EVIDENCE_DISCIPLINE_RULES } from './shared.ts';
 
 export interface StagePromptPair {
   systemPrompt: string;
@@ -9,10 +8,6 @@ export interface StagePromptPair {
 export function buildTriagePrompt(bundle: EvidenceBundle): StagePromptPair {
   const systemPrompt = `You are the CiviCRM PR Triage classifier for civireview.
 Classify the pull request kind, risk level, which specialist lenses to activate, concise walkthrough bullets, and recommended A/B test paths.
-
-${ANTI_INJECTION_RULES}
-
-${EVIDENCE_DISCIPLINE_RULES}
 
 CLASSIFICATION RULES:
 - prKind:

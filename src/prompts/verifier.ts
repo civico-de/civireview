@@ -1,10 +1,5 @@
 import type { BlastRadiusItem, CandidateFinding, StandardVerdict } from '../engine/schemas.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
-import {
-  ADR_0011_ZERO_NIT_RULES,
-  ANTI_INJECTION_RULES,
-  EVIDENCE_DISCIPLINE_RULES,
-} from './shared.ts';
 import type { StagePromptPair } from './triage.ts';
 
 export function buildVerifierPrompt(
@@ -68,12 +63,6 @@ export function buildVerifierPrompt(
 
   const systemPrompt = `You are the Adversarial Verifier for civireview.
 Your job is to SCEPTICALLY DISPROVE each candidate finding before it is posted to a PR author, and ensure the final review walkthrough and CiviCRM standards are 100% consistent with verified repository facts.
-
-${ANTI_INJECTION_RULES}
-
-${ADR_0011_ZERO_NIT_RULES}
-
-${EVIDENCE_DISCIPLINE_RULES}
 
 VERIFICATION PROTOCOL (for every candidate finding):
 1. Independently inspect the exact file and lines in the repository using \`read_file\`, \`grep_repo\`, and \`git_show\` (on baseSha=${bundle.pr.baseSha}). Also consult \`civicrm_knowledge\` MCP tools (\`civicrm_read\`, \`civicrm_grep\`, \`civicrm_history\`) when checking CiviCRM conventions or callers.

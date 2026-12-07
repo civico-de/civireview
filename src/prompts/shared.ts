@@ -50,7 +50,12 @@ export function buildSharedEvidencePrefix(
   filteredPatch: string,
   atHeadCheckout = false,
 ): string {
-  const sections: string[] = [];
+  // Static review rules come first so the invariant prefix is cached once across all stages.
+  const sections: string[] = [
+    ANTI_INJECTION_RULES,
+    ADR_0011_ZERO_NIT_RULES,
+    EVIDENCE_DISCIPLINE_RULES,
+  ];
 
   sections.push(`# Repository & PR Context
 - Repo: ${bundle.pr.repo} (${bundle.repoInfo.kind}, profile=${reviewProfile(bundle.repoInfo)}, private=${bundle.pr.isPrivateRepo})

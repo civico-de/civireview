@@ -24,7 +24,7 @@ jobs:
       github.event_name == 'pull_request_review_comment'
     uses: civico-de/civireview/.github/workflows/pr-review.yml@main
     with:
-      preset: sonnet-opus
+      preset: sonnet
       civireview_repository: civico-de/civireview
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

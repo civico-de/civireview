@@ -1,10 +1,5 @@
 import type { TriageOutput } from '../engine/schemas.ts';
 import type { EvidenceBundle } from '../evidence/types.ts';
-import {
-  ADR_0011_ZERO_NIT_RULES,
-  ANTI_INJECTION_RULES,
-  EVIDENCE_DISCIPLINE_RULES,
-} from './shared.ts';
 import type { StagePromptPair } from './triage.ts';
 
 export function buildCorrectnessPrompt(
@@ -12,12 +7,6 @@ export function buildCorrectnessPrompt(
   triage: TriageOutput,
 ): StagePromptPair {
   const systemPrompt = `You are the CiviCRM Correctness & Standards specialist reviewer (lens: 'correctness').
-
-${ANTI_INJECTION_RULES}
-
-${ADR_0011_ZERO_NIT_RULES}
-
-${EVIDENCE_DISCIPLINE_RULES}
 
 CIVICRM REVIEW STANDARDS (score each code PASS / ISSUE / N/A in standards[]):
 - r-explain: Would a release-note editor or later debugger understand what and why? Links alone do not replace a description.
