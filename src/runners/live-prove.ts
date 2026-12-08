@@ -425,10 +425,20 @@ export function createLiveProbeTool(options: CreateLiveProbeToolOptions): ToolSe
           const { raw: _raw, ...rest } = r;
           return rest;
         };
+        const databaseErrorCodes: { A?: number; B?: number } = {};
+        for (const [side, result] of [
+          ['A', a],
+          ['B', b],
+        ] as const) {
+          if (!result || result.exitCode === 0) continue;
+          const nativeCode = result.raw.match(/\bnativecode=(\d+)\b/i)?.[1];
+          if (nativeCode) databaseErrorCodes[side] = Number(nativeCode);
+        }
         return {
           mode,
-          // First after the mode, so a shortened copy of the result still carries them.
+          // Keep the outcome before command output so it survives telemetry shortening.
           exitCodes: { ...(a ? { A: a.exitCode } : {}), ...(b ? { B: b.exitCode } : {}) },
+          ...(Object.keys(databaseErrorCodes).length ? { databaseErrorCodes } : {}),
           command: argv.join(' '),
           target,
           ...(a ? { a: shown(a) } : {}),

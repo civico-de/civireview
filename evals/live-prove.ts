@@ -8,10 +8,9 @@
  *   bun run eval --with-model --preset codex           the same on a logged-in codex CLI (ChatGPT subscription)
  *
  * Plumbing proves that the tool reaches both kept stacks. The model case proves that the
- * review stages use it: the PR's "NOT VERIFIED" points needed the scheduled reminder job (Job.send_reminder),
- * so a passing run calls `live_probe_ab` with that job.
+ * the verifier can reproduce the reminder regression: MariaDB error 1064 on A, success on B.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -29,13 +28,14 @@ import {
 const MODEL_CASE = {
   repo: 'civicrm/civicrm-core',
   pr: '38258',
-  // APIv4 or APIv3 from cv, or via `cv ev`
-  expectedSetup: /ActionSchedule\W{1,6}(create|save)/i,
-  // Reported, not required: calling the changed code directly proves as much.
-  reminderJob: /send_reminder/i,
+  expectedSetup: /"argv"\s*:\s*\[\s*"cv"\s*,\s*"api4"\s*,\s*"ActionSchedule\.create"/i,
+  reminderJob: /"argv"\s*:\s*\[\s*"cv"\s*,\s*"api3"\s*,\s*"Job\.send_reminder"/i,
 };
 
 const SUCCESS_ON_BOTH = '"mode":"exec","exitCodes":{"A":0,"B":0}';
+const EXPECTED_REMINDER_REGRESSION =
+  '"mode":"exec","exitCodes":{"A":1,"B":0},"databaseErrorCodes":{"A":1064}';
+const JOB_SUCCESS_ON_HEAD = /^\{"mode":"exec","exitCodes":\{"A":-?\d+,"B":0\}/;
 
 const { values } = parseArgs({
   options: {
@@ -283,6 +283,12 @@ async function modelCase() {
       MODEL_CASE.repo,
       '--dry-run',
       '--full',
+      '--depth',
+      'deep',
+      '--include',
+      'ab-tests,live-prove',
+      '--prompt',
+      'The verifier alone should call live_probe_ab. Triage should inspect the evidence without calling it. Reproduce the PR test for a membership reminder with an absolute trigger date, repeat enabled and Membership Expiration (membership_end_date) as the Until field. Leave the relative trigger date unset. Do not create an Auto-renew Date scenario for this eval. Call cv api4 ActionSchedule.create on both stacks and put absolute_date, end_date and is_repeat first in values so they are retained in telemetry. Then call cv api3 Job.send_reminder on both, even if the existing A/B tests passed. Check for the SQL syntax error on A and job success on B.',
       '--preset',
       values.preset,
       '--out',
@@ -295,12 +301,19 @@ async function modelCase() {
   // A killed review skips its own cleanup.
   await cleanReview();
   const reviewPath = join(out, 'review.json');
+  const recordReviewStderr = () => {
+    mkdirSync(out, { recursive: true });
+    const stderrPath = join(out, 'review.stderr.log');
+    writeFileSync(stderrPath, review.stderr, { mode: 0o600 });
+    console.error(`Review stderr: ${stderrPath}`);
+  };
   if (review.exitCode !== 0 || !existsSync(reviewPath)) {
     record(
       'model case: review ran',
       false,
       `exit ${review.exitCode}: ${review.stderr.slice(-800)}`,
     );
+    recordReviewStderr();
     return;
   }
   const output = FinalReviewSchema.parse(JSON.parse(readFileSync(reviewPath, 'utf8')));
@@ -316,25 +329,40 @@ async function modelCase() {
     liveUses.length > 0,
     `${liveUses.length} call(s) in ${byStage}`,
   );
-  // A run without setup proves nothing on a fresh stack. Setup and run count only within one
-  // stage, whose calls are in order; the order across stages is not recorded.
-  const ok = (u: (typeof liveUses)[number]) => u.output.includes(SUCCESS_ON_BOTH);
-  const reproduced = [...new Set(liveUses.map((u) => u.stage))].flatMap((stage) => {
-    const calls = liveUses.filter((u) => u.stage === stage);
-    const setupAt = calls.findIndex((u) => MODEL_CASE.expectedSetup.test(u.input) && ok(u));
-    const exercised = setupAt >= 0 ? calls.slice(setupAt + 1).find(ok) : undefined;
-    return exercised ? [{ setup: calls[setupAt]!, run: exercised }] : [];
-  })[0];
-  const setups = liveUses.filter((u) => MODEL_CASE.expectedSetup.test(u.input) && ok(u)).length;
-  const jobs = liveUses.filter((u) => MODEL_CASE.reminderJob.test(u.input) && ok(u)).length;
+  const verifierCalls = liveUses.filter((u) => u.stage === 'verifier');
+  const setupAt = verifierCalls.findIndex((u) => {
+    const input = u.input.replaceAll('\\"', '"');
+    return (
+      MODEL_CASE.expectedSetup.test(u.input) &&
+      /"absolute_date"\s*:\s*"\d/.test(input) &&
+      /"end_date"\s*:\s*"membership_end_date"/.test(input) &&
+      /"is_repeat"\s*:\s*(?:true|1)\s*[,}]/.test(input) &&
+      u.output.startsWith(`{${SUCCESS_ON_BOTH}`)
+    );
+  });
+  const jobs = verifierCalls.filter((u) => MODEL_CASE.reminderJob.test(u.input));
+  const headFailures = jobs.filter((u) => !JOB_SUCCESS_ON_HEAD.test(u.output));
+  const observed =
+    setupAt >= 0
+      ? verifierCalls
+          .slice(setupAt + 1)
+          .find(
+            (u) =>
+              MODEL_CASE.reminderJob.test(u.input) &&
+              u.output.startsWith(`{${EXPECTED_REMINDER_REGRESSION}`),
+          )
+      : undefined;
+  const otherStageCalls = liveUses.length - verifierCalls.length;
+  const reproduced = Boolean(observed) && headFailures.length === 0 && otherStageCalls === 0;
+  const detail = `setup ${setupAt >= 0 ? 'observed' : 'missing'}, ${jobs.length} job call(s), ${headFailures.length} without success on B, ${otherStageCalls} live call(s) outside verifier`;
   record(
-    'model case: reminder set up, then exercised, in one stage on both stacks',
-    Boolean(reproduced),
+    'model case: verifier sets up the reminder and observes SQL error 1064 on A and success on B',
+    reproduced,
     reproduced
-      ? `${reproduced.run.stage}: ${reproduced.setup.input.slice(0, 120)} -> ${reproduced.run.input.slice(0, 120)}`
-      : `successful setups ${setups}, no successful call after one within a stage`,
+      ? 'A exit 1 (MariaDB 1064), B exit 0'
+      : `${detail}; expected A exit 1 (MariaDB 1064) and B exit 0 after setup`,
   );
-  console.error(`Job.send_reminder run successfully: ${jobs} time(s)`);
+  if (!reproduced) recordReviewStderr();
   const open = output.walkthrough.filter((b) => /NOT VERIFIED|NEEDS_QUESTION/.test(b));
   console.error(`\nverdict ${output.verdict}, est. $${output.tokenUsage?.estimatedUsd ?? '?'}`);
   console.error(

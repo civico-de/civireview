@@ -396,13 +396,22 @@ async function executeReviewPipeline(
   const activeLenses = candidateLenses.filter((lens) => isLensEnabled(config, lens));
 
   const skipReason = acceptedSkipReason(triage, bundle, (m) => logger?.warn?.(m));
-  if (!skipReason && candidateLenses.length === 0) {
+  const liveVerifierWithoutSpecialists =
+    activeLenses.length === 0 &&
+    config.review.depth === 'deep' &&
+    config.review.include.includes('live-prove') &&
+    !isOverBudget(tokenTotals.estimatedUsd, config.review.maxBudgetUsd) &&
+    Boolean(liveFor(config.models.verifierNoCandidates ?? config.models.verifier).stacks);
+  if (!skipReason && candidateLenses.length === 0 && !liveVerifierWithoutSpecialists) {
     throw new Error(
       'Triage returned no active lenses and no skipReason; refusing to report an unreviewed PR as ready.',
     );
   }
 
-  if ((skipReason && !browserSignal) || activeLenses.length === 0) {
+  if (
+    (skipReason && !browserSignal) ||
+    (activeLenses.length === 0 && !liveVerifierWithoutSpecialists)
+  ) {
     const skippedReason =
       skipReason ?? 'All specialist lenses selected by triage are disabled by config.';
     if (!skipReason) notVerified.push(`The code was not reviewed: ${skippedReason}`);
@@ -482,9 +491,11 @@ async function executeReviewPipeline(
       : lensEfforts.length > 1
         ? 'parallel'
         : 'single';
-  logger?.info?.(
-    `Stage 1 (Specialists, ${stage1Mode}): ${lensEfforts.map((l) => `${l.lens}[effort=${l.effort}]`).join(', ')}`,
-  );
+  if (lensEfforts.length > 0) {
+    logger?.info?.(
+      `Stage 1 (Specialists, ${stage1Mode}): ${lensEfforts.map((l) => `${l.lens}[effort=${l.effort}]`).join(', ')}`,
+    );
+  }
 
   const candidates: CandidateFinding[] = [];
   const candidateIds = new Set<string>();

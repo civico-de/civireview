@@ -392,10 +392,11 @@ describe('codex CLI runner', () => {
 
     const args = read('args.txt').split('\n');
     expect(args).toContain('--json');
-    expect(args).toContain(`mcp_servers."live-probe".command=${JSON.stringify(process.execPath)}`);
-    const argsFlag = args.find((a) => a.startsWith('mcp_servers."live-probe".args='));
+    expect(args).toContain(`mcp_servers.live-probe.command=${JSON.stringify(process.execPath)}`);
+    expect(args).toContain('mcp_servers.live-probe.required=true');
+    const argsFlag = args.find((a) => a.startsWith('mcp_servers.live-probe.args='));
     expect(argsFlag).toBeDefined();
-    const parsedMcpArgs = JSON.parse(argsFlag!.slice('mcp_servers."live-probe".args='.length));
+    const parsedMcpArgs = JSON.parse(argsFlag!.slice('mcp_servers.live-probe.args='.length));
     expect(parsedMcpArgs.slice(0, 3)).toEqual(['--cwd', expect.any(String), '--no-env-file']);
     expect(JSON.parse(parsedMcpArgs.at(-1)).composeFiles).toEqual(composeFiles);
   });

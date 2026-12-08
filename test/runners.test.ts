@@ -256,7 +256,9 @@ describe('runners', () => {
         const isA = args.includes(composeA);
         return {
           exitCode: isA ? 1 : 0,
-          stdout: isA ? 'DB Error: syntax error' : 'sent 1',
+          stdout: isA
+            ? `DB Error: syntax error\n${' '.repeat(400)}[nativecode=1064 ** Error in SQL syntax]`
+            : 'sent 1',
           stderr: '',
         };
       },
@@ -270,7 +272,9 @@ describe('runners', () => {
     expect(execRes.a.exitCode).toBe(1);
     expect(execRes.b.output).toBe('sent 1');
     // review.json keeps 300 characters of a result; the exit codes must sit before any output
-    expect(JSON.stringify(execRes)).toStartWith('{"mode":"exec","exitCodes":{"A":1,"B":0},');
+    expect(JSON.stringify(execRes).slice(0, 300)).toStartWith(
+      '{"mode":"exec","exitCodes":{"A":1,"B":0},"databaseErrorCodes":{"A":1064},',
+    );
     // argv goes through positionally, bounded by `timeout` inside the container
     expect(execCalls).toEqual([
       [...execPrefix(composeA), ...argv, 'timeout=135000'],

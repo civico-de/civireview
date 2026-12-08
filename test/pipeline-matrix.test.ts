@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadConfig } from '../src/config/loader.ts';
 import { findingsVerdict, hasBlockingIssue } from '../src/engine/findings.ts';
 import { applyThreadResolutionsToMatrix } from '../src/engine/matrix.ts';
@@ -927,3 +930,60 @@ describe('pipeline matrix, scoring, effort & verdict reconciliation', () => {
     expect(computeFinalVerdict([], allResolved)).toBe('NO_ISSUES_FOUND');
   });
 });
+
+test.each([true, false])(
+  'explicit live verification reaches the deep verifier without specialist lenses (stacks: %s)',
+  async (stacksAvailable) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'civireview-live-verifier-'));
+    try {
+      const composeFiles = { A: join(cwd, 'A.compose.json'), B: join(cwd, 'B.compose.json') };
+      if (stacksAvailable) {
+        writeFileSync(composeFiles.A, '{}');
+        writeFileSync(composeFiles.B, '{}');
+      }
+      const config = loadConfig(cwd, {
+        preset: 'codex',
+        review: { depth: 'deep', include: ['ab-tests', 'live-prove'] },
+      });
+      const stagesRun: string[] = [];
+      const runner: StageRunner = {
+        providers: ['codex-cli'],
+        supportsLiveStacks: true,
+        async run(req) {
+          stagesRun.push(req.stage);
+          if (req.stage === 'verifier') expect(req.liveStacks?.composeFiles).toEqual(composeFiles);
+          return {
+            output: req.schema.parse(
+              req.stage === 'triage'
+                ? {
+                    prKind: 'core-bugfix',
+                    intent: 'bugfix',
+                    riskLevel: 'medium',
+                    activeLenses: ['tests'],
+                    summaryBullets: ['Review the reminder bugfix.'],
+                    recommendedAbTests: [],
+                  }
+                : { verifiedFindings: [], notes: 'Verified the live case.' },
+            ),
+            model: req.model,
+            provider: 'codex-cli',
+            durationMs: 1,
+          };
+        },
+      };
+
+      await runReviewPipeline({
+        bundle: makeBundle(),
+        filteredPatch: SAMPLE_PATCH,
+        config,
+        cwd,
+        composeFiles,
+        registry: createRunnerRegistry({ 'codex-cli': runner }),
+      });
+
+      expect(stagesRun).toEqual(stacksAvailable ? ['triage', 'verifier'] : ['triage']);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

@@ -103,14 +103,16 @@ function stripNullFields(value: unknown): unknown {
   return value;
 }
 
-function codexMcpServerFlags(server: ExtraMcpServerConfig): string[] {
+function codexMcpServerFlags(server: ExtraMcpServerConfig, required = false): string[] {
   const safe = outsideWorktree(server);
-  const prefix = `mcp_servers.${JSON.stringify(safe.name)}`;
+  // Codex splits override keys on dots and preserves quotation marks in the name.
+  const prefix = `mcp_servers.${safe.name}`;
   const flags = [
     '-c',
     `${prefix}.command=${JSON.stringify(safe.command)}`,
     '-c',
     `${prefix}.args=${JSON.stringify(safe.args)}`,
+    ...(required ? ['-c', `${prefix}.required=true`] : []),
   ];
   if (safe.timeoutMs) {
     flags.push('-c', `${prefix}.tool_timeout_sec=${Math.ceil(safe.timeoutMs / 1000)}`);
@@ -249,9 +251,9 @@ export class CodexCliRunner implements StageRunner {
       }
     }
 
-    const stdioServers = [
-      ...(req.extraMcpServers ?? []),
-      ...(req.liveStacks ? [liveProbeMcpServer(req.liveStacks)] : []),
+    const mcpFlags = [
+      ...(req.extraMcpServers ?? []).flatMap((server) => codexMcpServerFlags(server)),
+      ...(req.liveStacks ? codexMcpServerFlags(liveProbeMcpServer(req.liveStacks), true) : []),
     ];
     const codexEffort = req.effort === 'max' ? 'xhigh' : req.effort;
     const args = [
@@ -270,7 +272,7 @@ export class CodexCliRunner implements StageRunner {
       ...(req.mcpScope?.enabled && req.mcpScope.url
         ? ['-c', `mcp_servers.civicrm-knowledge.url=${JSON.stringify(req.mcpScope.url)}`]
         : []),
-      ...stdioServers.flatMap(codexMcpServerFlags),
+      ...mcpFlags,
       '-',
     ];
 
