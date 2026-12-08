@@ -15,10 +15,12 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { ToolSet } from 'ai';
+import { PRESETS, PresetNameSchema } from '../src/config/schema.ts';
 import { FinalReviewSchema } from '../src/engine/schemas.ts';
 import { parseCkAbJsonReport } from '../src/evidence/ab/parsers.ts';
 import { connectStdioMcpClient, outsideWorktree } from '../src/mcp/client.ts';
 import { runCliProcess } from '../src/runners/cli-process.ts';
+import { hasConfiguredStageKey } from '../src/runners/registry.ts';
 import {
   createLiveProbeTool,
   execWithCappedOutput,
@@ -59,10 +61,11 @@ const civikitchen = process.env.CIVIKITCHEN_PATH;
 const ck = civikitchen ? join(resolve(civikitchen), 'scaffold', 'ck') : '';
 if (!civikitchen || !existsSync(ck)) missing.push('CIVIKITCHEN_PATH (a civikitchen checkout)');
 if (values['with-model']) {
-  const needsAnthropic = ['sonnet', 'sonnet-opus', 'cross-model'].includes(values.preset);
-  const needsOpenAi = ['terra', 'sol', 'cross-model'].includes(values.preset);
-  if (needsAnthropic && !process.env.ANTHROPIC_API_KEY) missing.push('ANTHROPIC_API_KEY');
-  if (needsOpenAi && !process.env.OPENAI_API_KEY) missing.push('OPENAI_API_KEY');
+  const { triage, verifier, verifierNoCandidates } = PRESETS[PresetNameSchema.parse(values.preset)];
+  for (const model of new Set([triage, verifierNoCandidates ?? verifier])) {
+    if (!hasConfiguredStageKey(model))
+      missing.push(`API key for ${model} or a configured fallback`);
+  }
 }
 if (missing.length > 0) {
   console.error(`Missing: ${missing.join(', ')}`);

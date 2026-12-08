@@ -113,7 +113,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.CIVIREVIEW_GITHUB_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY_BACKUP: ${{ secrets.ANTHROPIC_API_KEY_BACKUP }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEY_BACKUP: ${{ secrets.OPENAI_API_KEY_BACKUP }}
+          CIVIREVIEW_MODEL_FALLBACKS: ${{ vars.CIVIREVIEW_MODEL_FALLBACKS || (secrets.OPENAI_API_KEY != '' && '{"anthropic":[{"model":"openai:gpt-6.1-terra"}]}' || '') }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
           CIVICRM_JENKINS_USER: ${{ secrets.CIVICRM_JENKINS_USER }}

@@ -44,6 +44,49 @@ where there is no finding to judge; candidates of a follow-up round go to
 `models.verifier` again. Setting `models.verifier` or `--verifier` alone uses that
 model in both cases.
 
+### API key and model fallbacks
+
+Set `CIVIREVIEW_MODEL_FALLBACKS` in the operator's environment as a JSON object
+keyed by primary API provider. civireview tries the stage's configured model
+with its normal key first, then walks that provider's list in order:
+
+```sh
+CIVIREVIEW_MODEL_FALLBACKS='{"anthropic":[{"apiKeyEnv":"ANTHROPIC_API_KEY_BACKUP"},{"model":"openai:gpt-6.1-terra"},{"model":"openai:gpt-6.1-terra","apiKeyEnv":"OPENAI_API_KEY_BACKUP"}]}'
+```
+
+In this example, the first fallback keeps the stage model and uses the named
+Anthropic key. The next two use the named OpenAI model with the default and then
+the backup OpenAI key. Each list applies to the original provider only.
+`apiKeyEnv` accepts a provider's usual key variable or a suffixed slot such as
+`OPENAI_API_KEY_BACKUP`. Supply the key values through the runtime environment.
+
+On GitHub Actions, set the order with the `CIVIREVIEW_MODEL_FALLBACKS`
+repository variable. The PR worker defaults to Anthropic followed by
+`openai:gpt-6.1-terra` when `OPENAI_API_KEY` is set. Use `{}` to disable the
+default. The reusable review workflow uses the caller's repository variable.
+Both workflows accept `ANTHROPIC_API_KEY_BACKUP` and `OPENAI_API_KEY_BACKUP`
+as optional Actions secrets.
+
+Before the first model response, the runner advances for a missing key, HTTP 401,
+exhausted credits or spend limits, rate limits, and temporary provider failures
+(HTTP 408, 429, 500, 502, 503, 504, and 529). For Anthropic, a 400 advances the
+list only when the response explicitly reports a low credit balance. The runner
+honors SDK retries within the stage deadline. Once a model has responded, a
+failure stops the stage to avoid repeating tool work. The runner logs each
+switch and records the model that completes the stage.
+
+With 1Password CLI, put `op://` references in a gitignored env file alongside
+`CIVIREVIEW_MODEL_FALLBACKS`. For example:
+
+```dotenv
+ANTHROPIC_API_KEY="op://vault/primary-model-key/credential"
+OPENAI_API_KEY="op://vault/openai-key/credential"
+CIVIREVIEW_MODEL_FALLBACKS='{"anthropic":[{"model":"openai:gpt-6.1-terra"}]}'
+```
+
+Launch the review through `op run --env-file=.env -- bun --no-env-file run bin/civireview.ts …`
+so the runtime receives resolved keys.
+
 ## Depth and effort
 
 `review.depth` (`--depth`) sets how far the model stages go:

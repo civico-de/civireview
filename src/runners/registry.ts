@@ -1,11 +1,81 @@
-import type { ModelProvider } from '../config/schema.ts';
+import { z } from 'zod';
+import { ModelSpecSchema, type ModelProvider } from '../config/schema.ts';
 import { AiSdkRunner } from './ai-sdk.ts';
 import { ClaudeCliRunner } from './claude-cli.ts';
 import { CodexCliRunner } from './codex-cli.ts';
 import { OpenCodeCliRunner } from './opencode-cli.ts';
-import { parseModelSpec, type StageRequest, type StageResult, type StageRunner } from './types.ts';
+import {
+  API_KEY_ENVS,
+  configuredApiKey,
+  isApiProvider,
+  parseModelSpec,
+  StageProviderError,
+  type StageRequest,
+  type StageResult,
+  type StageRunner,
+} from './types.ts';
 
 export type RunnerRegistry = Map<ModelProvider, StageRunner>;
+
+const fallbackPlanSchema = z.partialRecord(
+  z.enum(Object.keys(API_KEY_ENVS) as Array<keyof typeof API_KEY_ENVS>),
+  z.array(
+    z
+      .object({
+        model: ModelSpecSchema.optional(),
+        apiKeyEnv: z
+          .string()
+          .regex(/^[A-Z][A-Z0-9_]*$/)
+          .optional(),
+      })
+      .strict()
+      .refine((attempt) => attempt.model || attempt.apiKeyEnv),
+  ),
+);
+
+function modelFallbacks(model: string) {
+  const { provider } = parseModelSpec(model);
+  const raw = process.env.CIVIREVIEW_MODEL_FALLBACKS?.trim();
+  if (!raw || !isApiProvider(provider)) return [];
+
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error('CIVIREVIEW_MODEL_FALLBACKS must be a JSON object');
+  }
+  const plan = fallbackPlanSchema.safeParse(value);
+  if (!plan.success) throw new Error('Invalid CIVIREVIEW_MODEL_FALLBACKS configuration');
+
+  return (plan.data[provider] ?? []).map((attempt) => {
+    const target = parseModelSpec(attempt.model ?? model);
+    if (!isApiProvider(target.provider)) {
+      throw new Error('CIVIREVIEW_MODEL_FALLBACKS requires API models');
+    }
+    if (
+      attempt.apiKeyEnv &&
+      !API_KEY_ENVS[target.provider].some(
+        (name) => attempt.apiKeyEnv === name || attempt.apiKeyEnv?.startsWith(`${name}_`),
+      )
+    ) {
+      throw new Error(`Fallback key variable must use the ${target.provider} API key prefix`);
+    }
+    return { model: target.raw, apiKeyEnv: attempt.apiKeyEnv };
+  });
+}
+
+export function hasConfiguredStageKey(model: string): boolean {
+  const { provider } = parseModelSpec(model);
+  if (!isApiProvider(provider)) return true;
+  const fallbacks = modelFallbacks(model);
+  return (
+    Boolean(configuredApiKey(provider)) ||
+    fallbacks.some((attempt) => {
+      const target = parseModelSpec(attempt.model).provider;
+      return isApiProvider(target) && Boolean(configuredApiKey(target, attempt.apiKeyEnv));
+    })
+  );
+}
 
 /**
  * Builds the provider -> StageRunner dispatch map. Pass `overrides` to inject
@@ -47,10 +117,30 @@ export async function runStage<T>(
   req: StageRequest<T>,
   registry: RunnerRegistry = createRunnerRegistry(),
 ): Promise<StageResult<T>> {
-  const parsed = parseModelSpec(req.model);
-  const runner = registry.get(parsed.provider);
-  if (!runner) {
-    throw new Error(`No StageRunner registered for provider "${parsed.provider}"`);
+  const fallbacks = modelFallbacks(req.model);
+  const started = Date.now();
+  let previousFailure: StageProviderError | undefined;
+  for (const attempt of [{ model: req.model, apiKeyEnv: req.apiKeyEnv }, ...fallbacks]) {
+    const { provider } = parseModelSpec(attempt.model);
+    const runner = registry.get(provider);
+    if (!runner) throw new Error(`No StageRunner registered for provider "${provider}"`);
+    let timeoutMs = req.timeoutMs;
+    if (previousFailure) {
+      if (timeoutMs !== undefined) {
+        timeoutMs -= Date.now() - started;
+        if (timeoutMs <= 0) throw previousFailure;
+      }
+      const key = attempt.apiKeyEnv ? ` (${attempt.apiKeyEnv})` : '';
+      console.warn(
+        `[civireview:warn] ${req.stage}: ${previousFailure.message}; trying ${attempt.model}${key}`,
+      );
+    }
+    try {
+      return await runner.run({ ...req, ...attempt, timeoutMs });
+    } catch (error) {
+      if (!(error instanceof StageProviderError) || !error.canRetry) throw error;
+      previousFailure = error;
+    }
   }
-  return runner.run(req);
+  throw previousFailure;
 }

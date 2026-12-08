@@ -6,9 +6,11 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
+  APICallError,
   generateText,
   NoObjectGeneratedError,
   Output,
+  RetryError,
   stepCountIs,
   type ImagePart,
   type LanguageModel,
@@ -23,7 +25,11 @@ import { extractJsonFromCliText } from './claude-cli.ts';
 import { estimateStageCostUsd } from './pricing.ts';
 import { createRepoTools } from './repo-tools.ts';
 import {
+  API_KEY_ENVS,
+  configuredApiKey,
+  isApiProvider,
   parseModelSpec,
+  StageProviderError,
   type ParsedModelSpec,
   type StageImageInput,
   type StageRequest,
@@ -35,6 +41,37 @@ import { liveProbeTool } from './live-prove.ts';
 
 const MAX_IMAGES_PER_STAGE = 6;
 const MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024;
+const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
+const BILLING_CODES = new Set([
+  'insufficient_quota',
+  'credit_balance_exhausted',
+  'api_key_spend_limit_exceeded',
+  'project_spend_limit_exceeded',
+  'organization_spend_limit_exceeded',
+  'organization_usage_limit_exceeded',
+]);
+const apiErrorBody = z.object({
+  error: z.object({ code: z.string().nullish(), type: z.string().nullish() }),
+});
+
+function providerFailureReason(error: unknown, provider: ParsedModelSpec['provider']) {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  if (!APICallError.isInstance(cause) || cause.statusCode === undefined) return;
+
+  const status = cause.statusCode;
+  if (status === 401) return 'API key rejected (HTTP 401)';
+  const body = apiErrorBody.safeParse(cause.data).data?.error;
+  const billing =
+    status === 402 ||
+    (status === 429 &&
+      [body?.code, body?.type].some((code) => code != null && BILLING_CODES.has(code))) ||
+    (provider === 'anthropic' &&
+      status === 400 &&
+      /^Your credit balance is too low\b/i.test(cause.message));
+  if (billing) return `Provider credit or spend limit reached (HTTP ${status})`;
+  if (status === 429) return 'Provider rate limited the request (HTTP 429)';
+  if (TRANSIENT_STATUSES.has(status)) return `Temporary provider failure (HTTP ${status})`;
+}
 
 function buildMultimodalUserMessage(
   userPrompt: string,
@@ -72,23 +109,23 @@ function buildMultimodalUserMessage(
   return { role: 'user', content: parts };
 }
 
-function resolveLanguageModel(parsed: ParsedModelSpec): LanguageModel {
+function resolveLanguageModel(parsed: ParsedModelSpec, apiKey: string): LanguageModel {
   switch (parsed.provider) {
     case 'anthropic': {
       const anthropic = createAnthropic({
-        apiKey: process.env.ANTHROPIC_API_KEY,
+        apiKey,
       });
       return anthropic(parsed.modelId);
     }
     case 'openai': {
       const openai = createOpenAI({
-        apiKey: process.env.OPENAI_API_KEY,
+        apiKey,
       });
       return openai(parsed.modelId);
     }
     case 'google': {
       const google = createGoogleGenerativeAI({
-        apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY,
+        apiKey,
       });
       return google(parsed.modelId);
     }
@@ -96,7 +133,7 @@ function resolveLanguageModel(parsed: ParsedModelSpec): LanguageModel {
       const openrouter = createOpenAICompatible({
         name: 'openrouter',
         baseURL: process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1',
-        apiKey: process.env.OPENROUTER_API_KEY,
+        apiKey,
         headers: {
           'HTTP-Referer': 'https://github.com/civico-de/civireview',
           'X-Title': 'civireview',
@@ -109,7 +146,7 @@ function resolveLanguageModel(parsed: ParsedModelSpec): LanguageModel {
       const compat = createOpenAICompatible({
         name: 'openai-compat',
         baseURL: process.env.OPENAI_COMPAT_BASE_URL ?? 'http://127.0.0.1:11434/v1',
-        apiKey: process.env.OPENAI_COMPAT_API_KEY ?? 'local',
+        apiKey,
         supportsStructuredOutputs: true,
       });
       return compat.chatModel(parsed.modelId);
@@ -178,7 +215,15 @@ export class AiSdkRunner implements StageRunner {
   async run<T>(req: StageRequest<T>): Promise<StageResult<T>> {
     const start = Date.now();
     const parsed = parseModelSpec(req.model);
-    const model = resolveLanguageModel(parsed);
+    if (!isApiProvider(parsed.provider)) {
+      throw new Error(`AiSdkRunner does not support provider "${parsed.provider}"`);
+    }
+    const keyEnvs = req.apiKeyEnv ? [req.apiKeyEnv] : API_KEY_ENVS[parsed.provider];
+    const apiKey = configuredApiKey(parsed.provider, req.apiKeyEnv);
+    if (!apiKey) {
+      throw new StageProviderError(`Missing ${keyEnvs.join(' or ')} for ${req.model}`);
+    }
+    const model = resolveLanguageModel(parsed, apiKey);
 
     const repoTools = createRepoTools(req.cwd);
     const mcpHandle = req.mcpScope
@@ -312,10 +357,26 @@ export class AiSdkRunner implements StageRunner {
           : { output: lenientObjectOutput<T>(req.schema, req.schemaName ?? req.stage) }),
       };
 
+      const credential = req.apiKeyEnv ? ` (${req.apiKeyEnv})` : '';
+      let receivedModelResponse = false;
       let result;
       try {
-        result = await generateText({ ...commonCallOptions, messages: [userMessage] });
+        result = await generateText({
+          ...commonCallOptions,
+          messages: [userMessage],
+          onLanguageModelCallEnd: () => {
+            receivedModelResponse = true;
+          },
+        });
       } catch (err) {
+        const reason = providerFailureReason(err, parsed.provider);
+        if (reason) {
+          const phase = receivedModelResponse ? ' after a model response' : '';
+          throw new StageProviderError(
+            `${reason} for ${req.model}${credential}${phase}`,
+            !receivedModelResponse,
+          );
+        }
         if (NoObjectGeneratedError.isInstance(err)) {
           throw noStructuredOutputError(
             req,
@@ -367,6 +428,13 @@ export class AiSdkRunner implements StageRunner {
             });
             reply = { success: true, data: repair.output };
           } catch (repairErr) {
+            const reason = providerFailureReason(repairErr, parsed.provider);
+            if (reason) {
+              throw new StageProviderError(
+                `${reason} for ${req.model}${credential} during response repair`,
+                false,
+              );
+            }
             if (!NoObjectGeneratedError.isInstance(repairErr) && !repair) throw repairErr;
             throw failure(repairErr, result.steps.length + 1, repair?.text);
           }

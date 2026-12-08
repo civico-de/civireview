@@ -91,9 +91,13 @@ on:
     secrets:
       ANTHROPIC_API_KEY:
         required: false
+      ANTHROPIC_API_KEY_BACKUP:
+        required: false
       OPENROUTER_API_KEY:
         required: false
       OPENAI_API_KEY:
+        required: false
+      OPENAI_API_KEY_BACKUP:
         required: false
       GOOGLE_GENERATIVE_AI_API_KEY:
         required: false
@@ -545,8 +549,11 @@ jobs:
       - name: Run Layer 2 review pipeline or inline thread reply
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY_BACKUP: ${{ secrets.ANTHROPIC_API_KEY_BACKUP }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEY_BACKUP: ${{ secrets.OPENAI_API_KEY_BACKUP }}
+          CIVIREVIEW_MODEL_FALLBACKS: ${{ vars.CIVIREVIEW_MODEL_FALLBACKS }}
           GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
           # SECURITY INVARIANT: Team MCP URL & token are strictly withheld on public repos.
           CIVICRM_MCP_URL: ${{ needs.authorize.outputs.is_private == 'true' && inputs.mcp_team_url || '' }}

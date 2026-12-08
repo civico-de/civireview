@@ -13,6 +13,42 @@ export interface ParsedModelSpec {
   modelId: string;
 }
 
+export const API_KEY_ENVS = {
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  google: ['GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  'openai-compat': ['OPENAI_COMPAT_API_KEY'],
+} as const;
+
+export function isApiProvider(provider: ModelProvider): provider is keyof typeof API_KEY_ENVS {
+  return Object.hasOwn(API_KEY_ENVS, provider);
+}
+
+export function configuredApiKey(
+  provider: keyof typeof API_KEY_ENVS,
+  keyEnv?: string,
+): string | undefined {
+  const names = keyEnv ? [keyEnv] : API_KEY_ENVS[provider];
+  const keys = names.map((name) => process.env[name]?.trim());
+  const resolved = keys.find((key) => key && !key.startsWith('op://'));
+  return (
+    resolved ??
+    (!keyEnv && provider === 'openai-compat' && !keys.some(Boolean) ? 'local' : undefined)
+  );
+}
+
+/** A credential or provider failure without the raw error body. */
+export class StageProviderError extends Error {
+  constructor(
+    message: string,
+    readonly canRetry = true,
+  ) {
+    super(message);
+    this.name = 'StageProviderError';
+  }
+}
+
 /**
  * Parses and validates `<provider>:<modelId>` into its provider and model ID.
  * Splits only on the first colon so model IDs containing colons or slashes
@@ -94,6 +130,7 @@ export interface LiveStacks {
 export interface StageRequest<T> {
   stage: string;
   model: ModelSpec;
+  apiKeyEnv?: string;
   cwd: string;
   systemPrompt: string;
   sharedPrefix?: string;
