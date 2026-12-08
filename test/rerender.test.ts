@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FinalVerdictSchema } from '../src/engine/schemas.ts';
-import { formatReviewMarkdown } from '../src/github/formatter.ts';
+import { formatReviewMarkdown, REVIEW_FORMAT } from '../src/github/formatter.ts';
 import {
   applyRerender,
   loadSavedReview,
@@ -88,7 +88,8 @@ describe('rerender', () => {
 
     expect(plan.reviewId).toBe(10);
     expect(plan.body).toContain('## CiviReview: 🔴 **Issues found** · 1 high, 1 medium');
-    expect(plan.body).toContain(`format=4 trigger_comment=${TRIGGER} -->`);
+    expect(plan.body).toContain('`custom` (`claude-haiku-4-5`, `claude-sonnet-4-6`, `gpt-5.2`)');
+    expect(plan.body).toContain(`format=${REVIEW_FORMAT} trigger_comment=${TRIGGER} -->`);
     expect(writes.map((w) => [w.id, w.query.includes('updatePullRequestReviewComment')])).toEqual([
       ['PRR_10', false],
       ['PRRC_20', true],

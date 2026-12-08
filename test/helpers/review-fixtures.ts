@@ -155,7 +155,7 @@ export function makeSampleReview(): FinalReview {
       inputTokens: 500,
       outputTokens: 150,
       cachedInputTokens: 200,
-      totalTokens: 650,
+      totalTokens: 850,
     },
     generatedAt: '2026-11-22T12:01:00Z',
   };

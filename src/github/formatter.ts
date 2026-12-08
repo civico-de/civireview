@@ -3,6 +3,7 @@ import { isConfirmedFinding, standaloneRan, unverifiedRuntimeChecks } from '../e
 import { mapFindingsToDiff, type MappedInlineFinding } from '../engine/line-mapper.ts';
 import { buildShortSummary, computeConfidenceScore } from '../engine/pipeline.ts';
 import { formatUsd } from '../runners/pricing.ts';
+import { parseModelSpec } from '../runners/types.ts';
 import type {
   FinalReview,
   FinalVerdict,
@@ -271,7 +272,7 @@ function formatSummaryFinding(f: VerifiedFinding): string {
  * The version of the review's layout. Raise it when the rendering changes, so reviews
  * rendered before can be told apart and rendered again from their saved data.
  */
-export const REVIEW_FORMAT = 4;
+export const REVIEW_FORMAT = 5;
 
 /**
  * Formats a verified `FinalReview` and `EvidenceBundle` into a GitHub PR summary body
@@ -699,9 +700,10 @@ export function formatReviewMarkdown(
   }
 
   // Compact footer with hidden dedup marker
-  const usesCliSubscription = Object.values(review.modelsUsed).some((spec) =>
-    /^(?:claude-cli|codex-cli|opencode-cli):/.test(spec),
-  );
+  const models = Object.values(review.modelsUsed).map(parseModelSpec);
+  const modelIds = [...new Set(models.map(({ modelId }) => modelId))];
+  const modelsLabel = modelIds.length > 0 ? ` (${modelIds.map(inlineCode).join(', ')})` : '';
+  const usesCliSubscription = models.some(({ provider }) => provider.endsWith('-cli'));
   let tokenLine = '';
   if (review.tokenUsage) {
     const tu = review.tokenUsage;
@@ -722,7 +724,7 @@ export function formatReviewMarkdown(
     options.triggerCommentId !== undefined ? ` trigger_comment=${options.triggerCommentId}` : '';
   sections.push(
     `---\n` +
-      `<sub>Automated AI-assisted review, **alpha**: it may miss issues or report false positives, so verify findings before acting and [open an issue](https://github.com/civico-de/civireview/issues/new) with feedback. Reviewed by [civireview](https://github.com/civico-de/civireview) · \`${preset}\`${tokenLine}</sub>\n` +
+      `<sub>Automated AI-assisted review, **alpha**: it may miss issues or report false positives, so verify findings before acting and [open an issue](https://github.com/civico-de/civireview/issues/new) with feedback. Reviewed by [civireview](https://github.com/civico-de/civireview) · \`${preset}\`${modelsLabel}${tokenLine}</sub>\n` +
       `<!-- civireview:v1 head_sha=${review.headSha} base_sha=${review.baseSha} preset=${preset} score=${computedScore.score}/5 format=${REVIEW_FORMAT}${triggerAttr} -->`,
   );
 
