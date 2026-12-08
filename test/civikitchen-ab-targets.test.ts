@@ -700,7 +700,14 @@ diff --git a/tests/phpunit/CRM/Queue/SqlTest.php b/tests/phpunit/CRM/Queue/SqlTe
 
   test('buildCoreMountPlan gives each side its composer files when the PR changes them', () => {
     const { wtA, wtB } = makeCoreWorktrees();
-    for (const wt of [wtA, wtB]) mkdirSync(join(wt, 'tools/scripts/composer'), { recursive: true });
+    for (const [wt, file] of [
+      [wtA, 'base.php'],
+      [wtB, 'head.php'],
+    ] as const) {
+      mkdirSync(join(wt, 'tools/scripts/composer'), { recursive: true });
+      writeFileSync(join(wt, 'composer.json'), JSON.stringify({ autoload: { files: [file] } }));
+      writeFileSync(join(wt, file), '<?php\n');
+    }
     writeFileSync(join(wtB, 'composer.lock'), '{}\n');
     writeFileSync(join(wtA, 'composer.lock'), '{}\n');
     const diffFiles = parseUnifiedDiff(
@@ -727,6 +734,21 @@ diff --git a/tests/phpunit/CRM/Queue/SqlTest.php b/tests/phpunit/CRM/Queue/SqlTe
     const scripts = 'tools/scripts/composer';
     expect(at(`${join(wtA, scripts)}:/var/www/html/core/${scripts}:ro`)).toBe('--mount-a');
     expect(at(`${join(wtB, scripts)}:/var/www/html/core/${scripts}:ro`)).toBe('--mount-b');
+    expect(at(`${join(wtA, 'base.php')}:/var/www/html/core/base.php:ro`)).toBe('--mount-a');
+    expect(at(`${join(wtB, 'head.php')}:/var/www/html/core/head.php:ro`)).toBe('--mount-b');
+  });
+
+  test('buildCoreMountPlan carries root autoload files when sharing the base Composer inputs', () => {
+    const { wtA, wtB } = makeCoreWorktrees();
+    const shim = 'guzzle_php81_shim.php';
+    const spec = `${join(wtA, shim)}:/var/www/html/core/${shim}:ro`;
+    writeFileSync(join(wtA, 'composer.json'), JSON.stringify({ autoload: { files: [shim] } }));
+    writeFileSync(join(wtA, shim), '<?php\n');
+
+    const plan = buildCoreMountPlan(modifiedSqlDiff(), ['CRM'], wtA, wtB, ['composer.json']);
+    expect(plan.abMounts[plan.abMounts.indexOf(spec) - 1]).toBe('--mount');
+    expect(plan.mountsAOnly).toContain(spec);
+    expect(plan.mountsBOnly).toContain(spec);
   });
 
   test('buildCoreMountPlan names a PR-added extension file the image already has', () => {

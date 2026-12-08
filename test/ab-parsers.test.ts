@@ -2,9 +2,25 @@ import { expect, test } from 'bun:test';
 import {
   buildAbCheckFromJson,
   buildAbCheckFromStdout,
+  formatAbDiagnosticTail,
+  formatAbOutputSnippet,
   parseCkAbJsonReport,
   parseDemoErrors,
 } from '../src/evidence/ab/parsers.ts';
+
+test('A/B diagnostics retain the Composer error before the install usage', () => {
+  const reason = 'app-1  | Failed to download example/dependency';
+  const stderr = [
+    'ck: the stack did not boot. The end of its log:',
+    reason,
+    'app-1  | install [--prefer-source] [--prefer-dist] ' + '[--long-option] '.repeat(60),
+  ].join('\n');
+
+  const tail = formatAbDiagnosticTail('', stderr);
+  expect(tail).toContain(reason);
+  expect(tail).not.toContain('[--prefer-source]');
+  expect(formatAbOutputSnippet('', stderr, 2).split('\n').at(-1)).toBe(reason);
+});
 
 test('a report without any test is no result, not a pass', () => {
   const check = buildAbCheckFromJson({

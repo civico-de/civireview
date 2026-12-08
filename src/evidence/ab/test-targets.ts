@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { AddedTestMethod } from '../diff-filter.ts';
 import { parseXmlTag } from '../repo-detect.ts';
@@ -432,21 +432,41 @@ export interface CoreMountPlan {
   prDeletedImageFiles: string[];
 }
 
-/**
- * `ext/<name>` directories whose image copy holds files git does not track:
- * composer downloads declared in core's composer.json, compiled assets.
- * Undefined when the base's composer.json cannot be read.
- */
-function extDirsWithBuildOutput(worktreeA: string): Set<string> | undefined {
-  let downloads: Record<string, { path?: unknown }>;
+interface CoreComposer {
+  autoload?: { files?: unknown };
+  extra?: { downloads?: Record<string, { path?: unknown }> };
+}
+
+function readCoreComposer(worktree: string): CoreComposer | undefined {
   try {
-    const composer = JSON.parse(readFileSync(join(worktreeA, 'composer.json'), 'utf8'));
-    downloads = composer?.extra?.downloads ?? {};
+    return JSON.parse(readFileSync(join(worktree, 'composer.json'), 'utf8'));
   } catch {
     return undefined;
   }
+}
+
+function coreComposerInputs(worktree: string, composer: CoreComposer | undefined): Set<string> {
+  const paths = new Set([...CORE_COMPOSER_FILES, CORE_COMPOSER_SCRIPTS]);
+  // Root autoload files must match composer.json. Subtree mounts handle the core directories.
+  const files = composer?.autoload?.files;
+  for (const entry of Array.isArray(files) ? files : []) {
+    if (typeof entry !== 'string') continue;
+    const file = entry.replace(/^\.\//, '');
+    if (
+      /^[\w.-]+\.php$/.test(file) &&
+      lstatSync(join(worktree, file), { throwIfNoEntry: false })?.isFile()
+    ) {
+      paths.add(file);
+    }
+  }
+  return paths;
+}
+
+/** Extension directories whose image copy holds downloaded files the checkout lacks. */
+function extDirsWithBuildOutput(composer: CoreComposer | undefined): Set<string> | undefined {
+  if (!composer) return undefined;
   const dirs = new Set<string>();
-  for (const d of Object.values(downloads)) {
+  for (const d of Object.values(composer.extra?.downloads ?? {})) {
     if (typeof d?.path === 'string' && d.path.startsWith('ext/')) {
       dirs.add(d.path.split('/').slice(0, 2).join('/'));
     }
@@ -459,8 +479,10 @@ function extDirsWithBuildOutput(worktreeA: string): Set<string> | undefined {
  * `ext/<name>` directory, or the file itself for `tests/` and for extensions
  * with build output, whose directory mount would hide that output.
  */
-function driftUnitMapper(worktreeA: string): (p: string) => { unit: string; isDir: boolean } {
-  const buildOutput = extDirsWithBuildOutput(worktreeA);
+function driftUnitMapper(
+  worktreeA: string,
+  buildOutput: Set<string> | undefined,
+): (p: string) => { unit: string; isDir: boolean } {
   return (p) => {
     if (p.startsWith('ext/')) {
       const ext = p.split('/').slice(0, 2).join('/');
@@ -536,7 +558,8 @@ export function buildCoreMountPlan(
       : existsSync(join(worktreeA, f.path)) && existsSync(join(worktreeB, f.path)),
   );
   // A file the base lacks has no mount point inside a read-only directory mount.
-  const unitOf = driftUnitMapper(worktreeA);
+  const baseComposer = readCoreComposer(worktreeA);
+  const unitOf = driftUnitMapper(worktreeA, extDirsWithBuildOutput(baseComposer));
   const driftDirs = new Set(
     baseDriftFiles
       .filter(isMountableCorePath)
@@ -563,21 +586,26 @@ export function buildCoreMountPlan(
   };
 
   // Each side gets its composer files; the image syncs vendor/ to ones it was not installed from.
-  const prComposer = diffFiles.some((f) => isCoreComposerFile(f.path));
-  const driftComposer = baseDriftFiles.some(isCoreComposerFile);
-  for (const f of [...CORE_COMPOSER_FILES, CORE_COMPOSER_SCRIPTS]) {
+  const composerInputsA = coreComposerInputs(worktreeA, baseComposer);
+  const composerInputsB = coreComposerInputs(worktreeB, readCoreComposer(worktreeB));
+  const composerInputs = new Set([...composerInputsA, ...composerInputsB]);
+  const prComposer = diffFiles.some(
+    (f) => composerInputs.has(f.path) || (f.oldPath !== undefined && composerInputs.has(f.oldPath)),
+  );
+  const driftComposer = baseDriftFiles.some((f) => composerInputsA.has(f));
+  for (const f of composerInputs) {
     const specA = `${join(worktreeA, f)}:/var/www/html/core/${f}:ro`;
     const specB = `${join(worktreeB, f)}:/var/www/html/core/${f}:ro`;
     if (prComposer) {
-      if (existsSync(join(worktreeA, f))) {
+      if (composerInputsA.has(f) && existsSync(join(worktreeA, f))) {
         abMounts.push('--mount-a', specA);
         mountsAOnly.push('--mount', specA);
       }
-      if (existsSync(join(worktreeB, f))) {
+      if (composerInputsB.has(f) && existsSync(join(worktreeB, f))) {
         abMounts.push('--mount-b', specB);
         mountsBOnly.push('--mount', specB);
       }
-    } else if (driftComposer && existsSync(join(worktreeA, f))) {
+    } else if (driftComposer && composerInputsA.has(f) && existsSync(join(worktreeA, f))) {
       addShared(specA);
     }
   }

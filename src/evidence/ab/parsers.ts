@@ -288,12 +288,18 @@ export function parseDemoErrors(stdout: string): string[] {
 
 const COMPOSE_PROGRESS_RE =
   /^\s*(?:Network|Container)\s+\S+\s+(?:Creating|Created|Starting|Started|Waiting|Healthy|Running|Stopping|Stopped|Removing|Removed)\b/;
+const COMPOSER_INSTALL_USAGE_RE = /^(?:\S+\s+\|\s*)?install \[--prefer-source\]/;
+
+function isAbOutputNoise(line: string): boolean {
+  const text = stripAnsi(line).trim();
+  return COMPOSE_PROGRESS_RE.test(text) || COMPOSER_INSTALL_USAGE_RE.test(text);
+}
 
 export function formatAbOutputSnippet(stdout: string, stderr: string, exitCode: number): string {
   const outTrim = stdout.trim();
   const errTrim = stderr
     .split(/\r?\n/)
-    .filter((line) => !COMPOSE_PROGRESS_RE.test(line))
+    .filter((line) => !isAbOutputNoise(line))
     .join('\n')
     .trim();
   if (exitCode !== 0 && errTrim) {
@@ -305,13 +311,13 @@ export function formatAbOutputSnippet(stdout: string, stderr: string, exitCode: 
 
 /**
  * Extracts the tail (last 10 meaningful lines) of stdout/stderr, stripping
- * Docker Compose progress lines so runner error logs show the actual failure cause.
+ * progress and usage lines so runner error logs show the actual failure cause.
  */
 export function formatAbDiagnosticTail(stdout: string, stderr: string): string {
   const lines = `${stderr}\n${stdout}`
     .split(/\r?\n/)
     .map((l) => stripAnsi(l).trim())
-    .filter((l) => l.length > 0 && !COMPOSE_PROGRESS_RE.test(l));
+    .filter((l) => l.length > 0 && !isAbOutputNoise(l));
   if (lines.length === 0) {
     const rawTail = `${stderr}\n${stdout}`
       .split(/\r?\n/)
