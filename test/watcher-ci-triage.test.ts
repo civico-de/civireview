@@ -26,13 +26,18 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand 
   dirs.push(dir);
   const notices: string[] = [];
   const edits: number[] = [];
-  const comments = [{ id: 100, body: initialCommand, user: { login: 'maint' } }];
+  const comments: Array<{
+    id: number;
+    body: string;
+    user: { login: string };
+  }> = [{ id: 100, body: initialCommand, user: { login: 'maint' } }];
   const retried: string[] = [];
   const triaged: string[] = [];
   const reviews: string[] = [];
   let headSha = firstHead;
   let build = 1;
   let state: HeadCi['state'] = 'failure';
+  let silent = false;
   let retryFailure: 'refused' | 'unconfirmed' | undefined;
   let retryAvailable = true;
   let triageUnavailable = false;
@@ -129,7 +134,7 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand 
     },
   };
   const pass = (
-    options: Pick<WatcherOptions, 'checkOnly' | 'dryRun' | 'planWork' | 'workItem'> = {},
+    options: Pick<WatcherOptions, 'checkOnly' | 'dryRun' | 'planWork' | 'workItem' | 'now'> = {},
   ) =>
     runWatcherOnce({
       mode: 'notifications',
@@ -144,19 +149,22 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand 
         reviews.push(headSha);
       },
       deps: {
-        readHeadCi: async () => ({
-          headSha,
-          state,
-          failureId: state === 'failure' ? 'failure-' + build : undefined,
-          statuses: [
-            {
-              source: 'status',
-              context: 'CiviCRM-PR',
-              state: state === 'waiting' ? 'pending' : state,
-              targetUrl: `https://test.civicrm.org/duderino/batch/CiviCRM-PR/${build}`,
-            },
-          ],
-        }),
+        readHeadCi: async () =>
+          silent
+            ? { headSha, state: 'waiting' as const, statuses: [], silent: true }
+            : {
+                headSha,
+                state,
+                failureId: state === 'failure' ? 'failure-' + build : undefined,
+                statuses: [
+                  {
+                    source: 'status',
+                    context: 'CiviCRM-PR',
+                    state: state === 'waiting' ? 'pending' : state,
+                    targetUrl: `https://test.civicrm.org/duderino/batch/CiviCRM-PR/${build}`,
+                  },
+                ],
+              },
         fetchCiPatch: async () => 'diff --git a/CRM/Contact.php b/CRM/Contact.php',
         fetchJenkinsStatus: async ({ onRetryAvailable }): Promise<CiStatusReport> => {
           if (retryAvailable)
@@ -215,6 +223,9 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand 
     persisted: () => loadSeenState(statePath),
     setState(value: HeadCi['state']) {
       state = value;
+    },
+    setSilent(value: boolean) {
+      silent = value;
     },
     setBuild(value: number) {
       build = value;
@@ -479,4 +490,51 @@ test('retriage updates an unconfirmed retry notice after its pending flag was cl
   expect(run.notices).toHaveLength(1);
   expect(run.notices[0]).toContain('intermittent');
   expect(run.retried).toEqual([]);
+});
+
+test('a head that stays without any CI result for 60 minutes gets one notice', async () => {
+  const run = setup('unknown');
+  const t0 = Date.parse('2026-01-01T12:00:00Z');
+  const at = (minutes: number) => () => t0 + minutes * 60_000;
+  run.setSilent(true);
+  run.setState('waiting');
+  await run.pass({ now: at(0) });
+  await run.pass({ now: at(59) });
+  await run.pass({ now: at(61), dryRun: true });
+  expect(run.notices).toEqual([]);
+  await run.pass({ now: at(61) });
+  await run.pass({ now: at(70), planWork: true });
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain('`CiviCRM-PR` tests have not reported on `1111111`');
+  expect(run.notices[0]).toEndWith(`<!-- civireview:ci-silent ${firstHead} -->`);
+  run.setHead(nextHead);
+  await run.pass({ now: at(75) });
+  expect(run.notices).toHaveLength(1);
+  await run.pass({ now: at(136) });
+  expect(run.notices).toHaveLength(2);
+  expect(run.reviews).toEqual([]);
+  run.setSilent(false);
+  run.setState('success');
+  await run.pass({ now: at(140) });
+  expect(run.reviews).toEqual([nextHead]);
+});
+
+test('a running CI build posts no waiting notice', async () => {
+  const run = setup('unknown');
+  const t0 = Date.parse('2026-01-01T12:00:00Z');
+  run.setState('waiting');
+  await run.pass({ now: () => t0 });
+  await run.pass({ now: () => t0 + 120 * 60_000 });
+  expect(run.notices).toEqual([]);
+});
+
+test('two waiting mentions on one PR share a single notice in the same pass', async () => {
+  const run = setup('unknown');
+  const t0 = Date.parse('2026-01-01T12:00:00Z');
+  run.comments.push({ id: 50, body: '@civireview', user: { login: 'maint' } });
+  run.setSilent(true);
+  run.setState('waiting');
+  await run.pass({ now: () => t0, planWork: true });
+  await run.pass({ now: () => t0 + 61 * 60_000, planWork: true });
+  expect(run.notices).toHaveLength(1);
 });

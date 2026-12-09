@@ -44,6 +44,15 @@ describe('head CI', () => {
     );
   });
 
+  test('marks a head silent only when the required CI has reported nothing', async () => {
+    expect((await readHeadCi(api([], [done('success')]), core)).silent).toBe(true);
+    expect((await readHeadCi(api([], []), other)).silent).toBe(true);
+    expect((await readHeadCi(api([{ ...green, state: 'pending' }]), core)).silent).toBeUndefined();
+    expect(
+      (await readHeadCi(api([], [{ name: 'lint', status: 'queued' }]), other)).silent,
+    ).toBeUndefined();
+  });
+
   test('waits for all reports to finish before classifying and treats unavailable CI as waiting', async () => {
     expect(
       (await readHeadCi(api([failed], [{ name: 'lint', status: 'in_progress' }]), core)).state,
@@ -54,7 +63,7 @@ describe('head CI', () => {
     unavailable.rest.checks!.listForRef = async () => {
       throw new Error('403');
     };
-    expect(await readHeadCi(unavailable, core)).toEqual({
+    expect(await readHeadCi(unavailable, core)).toStrictEqual({
       headSha: 'abc',
       state: 'waiting',
       statuses: [],

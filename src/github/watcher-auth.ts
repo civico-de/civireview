@@ -200,6 +200,8 @@ export interface SeenState {
     Pick<WatcherMention, 'repoFullName' | 'prNumber' | 'commentId' | 'commentKind' | 'threadId'>
   >;
   ciActions?: Record<string, { failureId: string; retried: boolean; retryUnconfirmed?: boolean }>;
+  /** When the poller first saw a head (`repo#pr@sha`) without any CI result. */
+  silentSince?: Record<string, string>;
   /** Failed processing attempts per comment key; a mention is given up after a few. */
   failedAttempts?: Record<string, number>;
 }
@@ -242,6 +244,9 @@ export function loadSeenState(statePath: string): SeenState {
     recentRuns,
     ciQueue: raw.ciQueue,
     ciActions: raw.ciActions,
+    ...(raw.silentSince && typeof raw.silentSince === 'object'
+      ? { silentSince: raw.silentSince }
+      : {}),
     failedAttempts,
   };
 }
@@ -262,6 +267,9 @@ export function saveSeenState(
 
   // Keep state bounded to last 5000 comment keys and last 48h of runs
   const seen = new Set(state.seenCommentKeys);
+  const silentSince = Object.entries(state.silentSince ?? {})
+    .filter(([, at]) => Date.parse(at) >= nowMs - 7 * 24 * 3_600_000)
+    .slice(-5000);
   const ciQueue = Object.entries(state.ciQueue ?? {}).filter(([key]) => !seen.has(key));
   const bounded: SeenState = {
     ...(ciQueue.length ? { ciQueue: Object.fromEntries(ciQueue) } : {}),
@@ -271,6 +279,7 @@ export function saveSeenState(
       ? { ciActions: Object.fromEntries(Object.entries(state.ciActions).slice(-5000)) }
       : {}),
     ...(recentRuns.length > 0 ? { recentRuns } : {}),
+    ...(silentSince.length ? { silentSince: Object.fromEntries(silentSince) } : {}),
     ...(state.failedAttempts && Object.keys(state.failedAttempts).length > 0
       ? { failedAttempts: state.failedAttempts }
       : {}),

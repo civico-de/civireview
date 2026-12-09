@@ -12,6 +12,8 @@ export interface HeadCi {
   state: 'waiting' | 'failure' | 'success';
   statuses: HeadCiStatus[];
   failureId?: string;
+  /** The required CI has not reported anything on this head. */
+  silent?: boolean;
 }
 
 async function readPages<T>(load: (page: number) => Promise<T[]>): Promise<T[]> {
@@ -88,8 +90,9 @@ export async function readHeadCi(
     }
     const result = { ...waiting, statuses };
     if (owner.toLowerCase() === 'civicrm' && repo.toLowerCase() === 'civicrm-core' && !hasJenkins) {
-      return result;
+      return { ...result, silent: true };
     }
+    if (!statuses.length) return { ...result, silent: true };
     if (
       statuses.some(
         (item) =>

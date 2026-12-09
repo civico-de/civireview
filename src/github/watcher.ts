@@ -15,6 +15,7 @@ import {
   type WorkOutcome,
 } from './watch-work.ts';
 import { readHeadCi } from './ci-status.ts';
+import { createPreflightCheck } from './watcher-preflight.ts';
 import {
   ciCommentBody,
   fetchCiPatch,
@@ -23,6 +24,7 @@ import {
   findCiComment,
   hasRetriaged,
   postRetriageGreenNotice,
+  noticeSilentCi,
   retriageBody,
 } from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
@@ -30,12 +32,7 @@ import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
 import { savePreviousReview } from '../evidence/previous-review.ts';
 import { REVIEW_FORMAT } from './formatter.ts';
 import { saveReviewJson } from './rerender.ts';
-import {
-  extractAllReviewedMarkers,
-  resolveGitHubToken,
-  writtenBy,
-  type MarkerSource,
-} from '../evidence/github.ts';
+import { extractAllReviewedMarkers, resolveGitHubToken, writtenBy } from '../evidence/github.ts';
 import type { ParsedMentionFlags } from './commands.ts';
 import { publishReview, publishThreadReply } from './publisher.ts';
 import {
@@ -304,11 +301,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   const seenKeys = new Set(state.seenCommentKeys);
   const orgMembershipCache = new Map<string, boolean>();
   const prCommentsCache = new Map<string, PrCommentsCacheEntry>();
-  const prReviewsCache = new Map<
-    string,
-    Array<{ id: number; body?: string | null; user?: { login?: string } | null }>
-  >();
-  const prHeadShaCache = new Map<string, string | undefined>();
+  const preflight = createPreflightCheck(octokit, botLogin);
 
   const { mentions, pendingLastModified, notifications, hadQueuedCi } = await discoverWork({
     options,
@@ -354,76 +347,12 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       if (!options.dryRun) saveSeenState(statePath, state, nowFn());
     };
 
-    // Zero-Docker pre-flight dedup: avoid booting CiviKitchen containers or spending
-    // rate-limit slots if GitHub already has a posted review/reply for this trigger or head SHA.
-    let preflightDuplicateReason: string | undefined;
-    if (isThreadReply) {
-      if (
-        cachedComments &&
-        hasExistingThreadReplyMarker(
-          writtenBy(
-            cachedComments.reviewComments.map((c) => ({ body: c.body, author: c.user?.login })),
-            botLogin,
-          ),
-          mention.commentId,
-        )
-      ) {
-        preflightDuplicateReason = `thread reply for comment ${mention.commentId} already posted`;
-      }
-    } else if (!retriage && !options.onProcessMention) {
-      const markerSources: MarkerSource[] = [];
-      for (const c of cachedComments?.issueComments ?? []) {
-        if (c.body) {
-          markerSources.push({ body: c.body, author: c.user?.login });
-        }
-      }
-      if (octokit.rest.pulls.listReviews) {
-        let reviews = prReviewsCache.get(prCacheKey);
-        if (!reviews) {
-          try {
-            const res = await octokit.rest.pulls.listReviews({
-              owner: mention.owner,
-              repo: mention.repo,
-              pull_number: mention.prNumber,
-              per_page: 100,
-            });
-            reviews = res.data;
-          } catch {
-            reviews = [];
-          }
-          prReviewsCache.set(prCacheKey, reviews);
-        }
-        for (const r of reviews) {
-          if (r.body) {
-            markerSources.push({ body: r.body, author: r.user?.login });
-          }
-        }
-      }
-
-      const markers = extractAllReviewedMarkers(markerSources, botLogin);
-      if (markers.some((m) => m.triggerCommentId === mention.commentId)) {
-        preflightDuplicateReason = `comment ${mention.commentId} already triggered a posted review`;
-      } else if (!mention.flags.full && markers.length > 0 && octokit.rest.pulls.get) {
-        let headSha = prHeadShaCache.get(prCacheKey);
-        if (!prHeadShaCache.has(prCacheKey)) {
-          try {
-            const prRes = await octokit.rest.pulls.get({
-              owner: mention.owner,
-              repo: mention.repo,
-              pull_number: mention.prNumber,
-            });
-            headSha = prRes.data.head?.sha;
-          } catch {
-            headSha = undefined;
-          }
-          prHeadShaCache.set(prCacheKey, headSha);
-        }
-        const latestMarker = markers[markers.length - 1];
-        if (headSha && latestMarker?.headSha === headSha) {
-          preflightDuplicateReason = `head ${headSha.slice(0, 7)} already reviewed; use --full to force re-review`;
-        }
-      }
-    }
+    const preflightDuplicateReason = await preflight(mention, {
+      prCacheKey,
+      cachedComments,
+      isThreadReply,
+      checkReviews: !retriage && !options.onProcessMention,
+    });
 
     if (preflightDuplicateReason) {
       options.logger?.info(
@@ -490,6 +419,13 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           (!ci.failureId ||
             (!retriage && previous?.failureId === ci.failureId && !previous.retryUnconfirmed))))
     ) {
+      if ((!options.checkOnly || options.planWork) && !options.dryRun) {
+        await noticeSilentCi(octokit, mention, ci, botLogin, cachedComments, {
+          state,
+          nowMs: nowFn(),
+          logger: options.logger,
+        });
+      }
       waitingForCi.push(mention);
       continue;
     }
