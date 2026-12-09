@@ -153,15 +153,21 @@ jobs:
           path: .civireview-state
           key: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # A just-saved entry can take a few seconds to become visible, so poll before giving up.
       - name: Verify saved reservations
-        id: saved
         if: steps.plan.outputs.changed == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .civireview-state
-          key: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
-          lookup-only: true
-          fail-on-cache-miss: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_KEY: civireview-poll-v2-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          for delay in 2 4 8 16 30 0; do
+            found="$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=$STATE_KEY" \
+              --jq "[.actions_caches[] | select(.key == \"$STATE_KEY\")] | length")"
+            if [ "$found" -gt 0 ]; then exit 0; fi
+            if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+          done
+          echo "::error::Coordinator state $STATE_KEY is not in the cache; not dispatching"
+          exit 1
 
       - name: Dispatch eligible PR workers
         env:

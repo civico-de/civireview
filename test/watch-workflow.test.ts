@@ -124,3 +124,43 @@ test('each worker passes only its reserved item to the watcher and enforces the 
     expect(JSON.parse(readFileSync(join(shell.cwd, options.RESULT_PATH), 'utf8'))).toEqual({});
   }
 });
+
+test('poll waits for a just-saved state entry and refuses to dispatch without one', () => {
+  const shell = harness();
+  const verify = step('watch-core.yml', 'poll', 'Verify saved reservations');
+  const key = 'civireview-poll-v2-1-1';
+  writeFileSync(join(shell.cwd, 'sleep'), '#!/bin/sh\necho "$1" >> slept\n', {
+    mode: 0o755,
+  });
+  // Fake API answers with a prefix match only, then also the exact key after VISIBLE_AFTER calls.
+  writeFileSync(
+    join(shell.cwd, 'gh'),
+    [
+      '#!/bin/sh',
+      'echo x >> calls',
+      'entries=\'{"key":"civireview-poll-v2-1-10"}\'',
+      'if [ "$(wc -l < calls)" -gt "$VISIBLE_AFTER" ]; then entries="$entries,{\\"key\\":\\"$STATE_KEY\\"}"; fi',
+      'for a; do jq_expr="$a"; done',
+      'echo "{\\"actions_caches\\":[$entries]}" | jq "$jq_expr"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const reset = () => {
+    for (const f of ['calls', 'slept']) rmSync(join(shell.cwd, f), { force: true });
+  };
+  const opts = { STATE_KEY: key, GITHUB_REPOSITORY: 'civico-de/civireview' };
+
+  expect(shell.run(verify, { ...opts, VISIBLE_AFTER: '0' }).status).toBe(0);
+  expect(readFileSync(join(shell.cwd, 'calls'), 'utf8').trim().split('\n')).toHaveLength(1);
+
+  reset();
+  expect(shell.run(verify, { ...opts, VISIBLE_AFTER: '2' }).status).toBe(0);
+  expect(readFileSync(join(shell.cwd, 'slept'), 'utf8').trim().split('\n')).toEqual(['2', '4']);
+
+  reset();
+  const missing = shell.run(verify, { ...opts, VISIBLE_AFTER: '99' });
+  expect(missing.status).not.toBe(0);
+  expect(missing.stdout).toContain(`::error::Coordinator state ${key} is not in the cache`);
+  expect(readFileSync(join(shell.cwd, 'calls'), 'utf8').trim().split('\n')).toHaveLength(6);
+});
