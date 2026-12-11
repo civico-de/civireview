@@ -5,6 +5,8 @@
 # civico-de/civireview's watch-core.yml when one of them carries the trigger. After
 # each mention it re-dispatches every five minutes for RECHECK_MINUTES (default 90).
 # After that it continues only while the last completed watcher reports waiting CI.
+# While idle it checks every five minutes whether a watcher run dispatched elsewhere,
+# such as an operator retry, reports waiting CI, and then resumes the rechecks.
 # After a gap of more than ten minutes between two polls it dispatches once,
 # since comments of the gap may lie beyond the 100 it reads.
 #
@@ -62,6 +64,7 @@ NOW="${NOW_EPOCH:-$(date +%s)}" # test seam for deterministic window tests
 LAST_POLL_FILE="$STATE_DIR/last-poll"
 SEEN_FILE="$STATE_DIR/seen-comments"
 ACTIVE_UNTIL_FILE="$STATE_DIR/active-until"
+ENDED_RUN_FILE="$STATE_DIR/ended-run"
 
 log() { echo "[$(date -u +%FT%TZ)] $*" >&2; }
 
@@ -132,12 +135,16 @@ if [ "$NEW" = "1" ]; then
 elif [ $((NOW - LAST_POLL)) -gt 600 ]; then
   should_dispatch=1
   log "poll gap of $((NOW - LAST_POLL))s, dispatching once"
-elif [ "$ACTIVE_UNTIL" -gt 0 ] && [ $(( (NOW / 60) % 5 )) -eq 0 ]; then
+elif [ $(( (NOW / 60) % 5 )) -eq 0 ]; then
   should_dispatch=1
-  if [ "$NOW" -ge "$ACTIVE_UNTIL" ]; then
+  if [ "$ACTIVE_UNTIL" -eq 0 ]; then
     check_queue=1
+  else
+    if [ "$NOW" -ge "$ACTIVE_UNTIL" ]; then
+      check_queue=1
+    fi
+    log "wait-for-ci recheck slot"
   fi
-  log "wait-for-ci recheck slot"
 fi
 
 if [ "$should_dispatch" -ne 1 ]; then
@@ -176,6 +183,10 @@ if [ "$check_queue" = "1" ]; then
   curl -fsSg --max-time 30 "${DISPATCH_HDR[@]}" --get \
     --data-urlencode "branch=$WORKFLOW_REF" --data-urlencode "event=workflow_dispatch" \
     --data-urlencode "per_page=1" -o "$STATE_DIR/latest.json" "$API/runs"
+  latest_id="$(python3 -c 'import json,sys;r=json.load(open(sys.argv[1]))["workflow_runs"];print(r[0]["id"] if r else "")' "$STATE_DIR/latest.json")"
+  if [ "$ACTIVE_UNTIL" -eq 0 ] && [ "$latest_id" = "$(cat "$ENDED_RUN_FILE" 2>/dev/null)" ]; then
+    exit 0
+  fi
   run_id="$(python3 - "$STATE_DIR/latest.json" "$((ACTIVE_UNTIL - RECHECK_MINUTES * 60))" <<'PYRUN'
 import datetime, json, sys
 with open(sys.argv[1]) as f:
@@ -208,9 +219,11 @@ PYJOBS
   fi
   if [ "$waiting" = "0" ]; then
     echo 0 > "$ACTIVE_UNTIL_FILE"
-    log "watcher has no confirmed waiting CI, ending rechecks"
+    echo "$latest_id" > "$ENDED_RUN_FILE"
+    if [ "$ACTIVE_UNTIL" -gt 0 ]; then log "watcher has no confirmed waiting CI, ending rechecks"; fi
     exit 0
   fi
+  if [ "$ACTIVE_UNTIL" -eq 0 ]; then log "watcher run $run_id reports waiting CI, resuming rechecks"; fi
 fi
 
 curl -fsSg --max-time 30 -o /dev/null -X POST "${DISPATCH_HDR[@]}" "$API/dispatches" \

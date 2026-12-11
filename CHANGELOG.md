@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The external cron trigger picks up work left by an operator dispatch**: once idle, it checks every five minutes whether a newer watcher run reports waiting work and resumes polling; mentions that a `retry` dispatch left with attempts to spare had waited for the next mention.
 - **A rate limit in the middle of a stage no longer ends the review**: API requests are retried five times instead of the SDK's two, so a per-minute token window can reset; several reviews running at once on one OpenAI key had failed with HTTP 429 after a model response.
 - **CI triage and a reached Anthropic usage limit use the model fallbacks**: CI triage ran its own model call and never reached `CIVIREVIEW_MODEL_FALLBACKS`; it now runs as a tool-free stage through the same runner. Anthropic's "You have reached your specified API usage limits" (HTTP 400) counts as a spend limit and advances the list.
 - **The external cron trigger reads the repository's comments, not the bot's notifications**: GitHub did not notify the bot account of every mention, so `scripts/external-cron-trigger.sh` dispatched nothing for them and the review waited for the next scheduled run. The script now reads the newest conversation and inline comments of `WATCH_REPO` and dispatches when one on a pull request carries the trigger. `GH_NOTIFY_TOKEN` is no longer read; after an outage of more than ten minutes the script dispatches once.

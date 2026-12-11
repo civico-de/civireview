@@ -66,7 +66,7 @@ beforeEach(() => {
       ) {
         return Response.json({ workflow_runs: [latest] });
       }
-      if (url.pathname.endsWith('/actions/runs/912/jobs')) {
+      if (/\/actions\/runs\/\d+\/jobs$/.test(url.pathname)) {
         jobReads++;
         return Response.json({ jobs: [{ conclusion: 'success', steps: [marker] }] });
       }
@@ -218,6 +218,27 @@ test('continues past the initial window until a completed watcher drains its CI 
   await poll(T0 + 840, 1);
   expect(jobReads).toBe(2);
   expect(dispatches).toHaveLength(2);
+});
+
+test('an idle trigger resumes when a watcher run dispatched elsewhere reports waiting CI', async () => {
+  await poll(T0, 1);
+  comments.issues = [mention()];
+  await poll(T0 + 60, 1);
+  marker.name = 'CI queue drained';
+  await poll(T0 + 240, 1);
+  expect([dispatches.length, jobReads]).toEqual([1, 1]);
+
+  expect(await poll(T0 + 540, 1)).toBe('');
+  expect([dispatches.length, jobReads]).toEqual([1, 1]);
+
+  latest = { ...latest, id: 913, created_at: new Date((T0 + 600) * 1000).toISOString() };
+  marker.name = 'Waiting for CI';
+  expect(await poll(T0 + 840, 1)).toContain('watcher run 913 reports waiting CI');
+  expect([dispatches.length, jobReads]).toEqual([2, 2]);
+
+  marker.name = 'CI queue drained';
+  expect(await poll(T0 + 1140, 1)).toBe('');
+  expect([dispatches.length, jobReads]).toEqual([2, 3]);
 });
 
 for (const scenario of ['dry run', 'unrelated step', 'failed run', 'older run']) {
