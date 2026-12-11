@@ -41,8 +41,10 @@ test("an operator retry clears the worker's own record of a given-up mention", (
   const restored = prepareWorkerState(given, item, { seenCommentKeys: [], retryKeys: [key] });
   expect(restored.seenCommentKeys).toEqual(['other/repo#7']);
   expect(restored.failedAttempts).toEqual({});
-  expect(restored.retryKeys).toBeUndefined();
-  expect(prepareWorkerState(given, item, { seenCommentKeys: [] }).seenCommentKeys).toContain(key);
+  expect(restored.retryKeys).toEqual([key]);
+  const plain = prepareWorkerState({ ...given, retryKeys: [key] }, item, { seenCommentKeys: [] });
+  expect(plain.seenCommentKeys).toContain(key);
+  expect(plain.retryKeys).toBeUndefined();
 });
 
 test("a triage retry requested by the poller replaces the worker's given-up record", () => {

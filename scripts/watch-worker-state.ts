@@ -71,6 +71,7 @@ export function prepareWorkerState(
     ciQueue: { ...seed.ciQueue, ...own.ciQueue },
     ciActions,
     failedAttempts: { ...seed.failedAttempts, ...own.failedAttempts },
+    retryKeys: retried ? [key] : undefined,
   };
 }
 
