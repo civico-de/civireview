@@ -88,7 +88,7 @@ describe('rerender', () => {
 
     expect(plan.reviewId).toBe(10);
     expect(plan.body).toContain('## CiviReview: 🔴 **Issues found** · 1 high, 1 medium');
-    expect(plan.body).toContain('`custom` (`claude-haiku-4-5`, `claude-sonnet-4-6`, `gpt-5.2`)');
+    expect(plan.body).toContain('· `claude-haiku-4-5`, `claude-sonnet-4-6`, `gpt-5.2`');
     expect(plan.body).toContain(`format=${REVIEW_FORMAT} trigger_comment=${TRIGGER} -->`);
     expect(writes.map((w) => [w.id, w.query.includes('updatePullRequestReviewComment')])).toEqual([
       ['PRR_10', false],

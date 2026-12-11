@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The review footer names only the models that ran**: it showed the configured preset next to the models, so a review that fell back to another provider read as `sonnet` (`gpt-6.1-terra`). The preset stays in the hidden marker.
 - **A final rate limit says which limit and how many attempts**: the error carries the provider's message (organization ID removed) and the attempt count, so a request too large for the per-minute window is told apart from a busy one.
 - **The external cron trigger picks up work left by an operator dispatch**: once idle, it checks every five minutes whether a newer watcher run reports waiting work and resumes polling; mentions that a `retry` dispatch left with attempts to spare had waited for the next mention.
 - **A rate limit in the middle of a stage no longer ends the review**: API requests are retried five times instead of the SDK's two, so a per-minute token window can reset; several reviews running at once on one OpenAI key had failed with HTTP 429 after a model response.

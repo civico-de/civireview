@@ -702,7 +702,9 @@ export function formatReviewMarkdown(
   // Compact footer with hidden dedup marker
   const models = Object.values(review.modelsUsed).map(parseModelSpec);
   const modelIds = [...new Set(models.map(({ modelId }) => modelId))];
-  const modelsLabel = modelIds.length > 0 ? ` (${modelIds.map(inlineCode).join(', ')})` : '';
+  // The preset names the configured models; after a fallback only the used ones are true.
+  const modelsLabel =
+    modelIds.length > 0 ? modelIds.map(inlineCode).join(', ') : inlineCode(preset);
   const usesCliSubscription = models.some(({ provider }) => provider.endsWith('-cli'));
   let tokenLine = '';
   if (review.tokenUsage) {
@@ -724,7 +726,7 @@ export function formatReviewMarkdown(
     options.triggerCommentId !== undefined ? ` trigger_comment=${options.triggerCommentId}` : '';
   sections.push(
     `---\n` +
-      `<sub>Automated AI-assisted review, **alpha**: it may miss issues or report false positives, so verify findings before acting and [open an issue](https://github.com/civico-de/civireview/issues/new) with feedback. Reviewed by [civireview](https://github.com/civico-de/civireview) · \`${preset}\`${modelsLabel}${tokenLine}</sub>\n` +
+      `<sub>Automated AI-assisted review, **alpha**: it may miss issues or report false positives, so verify findings before acting and [open an issue](https://github.com/civico-de/civireview/issues/new) with feedback. Reviewed by [civireview](https://github.com/civico-de/civireview) · ${modelsLabel}${tokenLine}</sub>\n` +
       `<!-- civireview:v1 head_sha=${review.headSha} base_sha=${review.baseSha} preset=${preset} score=${computedScore.score}/5 format=${REVIEW_FORMAT}${triggerAttr} -->`,
   );
 

@@ -93,7 +93,7 @@ describe('formatter & publisher', () => {
     expect(formatted.summaryBody).not.toContain('AGENTS.md');
     expect(formatted.summaryBody).not.toContain('**Images:**');
     expect(formatted.summaryBody).toContain(
-      'Reviewed by [civireview](https://github.com/civico-de/civireview) · `cross-model` (`claude-haiku-4-5`, `claude-sonnet-4-6`, `gpt-5.2`) · 850 tokens (29% cached)',
+      'Reviewed by [civireview](https://github.com/civico-de/civireview) · `claude-haiku-4-5`, `claude-sonnet-4-6`, `gpt-5.2` · 850 tokens (29% cached)',
     );
     expect(formatted.summaryBody).toContain(
       `<!-- civireview:v1 head_sha=bbbb2222 base_sha=aaaa1111 preset=cross-model score=2/5 format=${REVIEW_FORMAT} -->`,
@@ -111,7 +111,8 @@ describe('formatter & publisher', () => {
       preset: 'local-gpu',
     });
 
-    expect(summaryBody).toContain('· `local-gpu` (`ollama/qwen2.5:32b`)</sub>');
+    expect(summaryBody).toContain('· `ollama/qwen2.5:32b`</sub>');
+    expect(summaryBody).not.toContain('`local-gpu`');
   });
 
   test('formatReviewMarkdown omits extension-only clutter on core and avoids Summary/Confidence duplication', () => {
