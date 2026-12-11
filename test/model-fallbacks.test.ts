@@ -241,6 +241,19 @@ test.each([401, 429])('does not replay a stage after a tool call and HTTP %s', a
   expect(JSON.stringify(requests[1]!.body)).toContain('fixture tool result');
 });
 
+test('a final rate limit names the limit and the attempts without the organization', async () => {
+  const limit =
+    'Rate limit reached for gpt-test in organization org-Ab12Cd on tokens per min (TPM): Limit 30000, Used 29000, Requested 4000.';
+  reply = () =>
+    requests.length === 1 ? anthropicResponse({ toolCall: true }) : rejected(429, limit);
+
+  const failure = review();
+  await expect(failure).rejects.toThrow(
+    'HTTP 429, 6 attempts: Rate limit reached for gpt-test in organization org-… on tokens per min (TPM): Limit 30000',
+  );
+  await expect(failure).rejects.not.toThrow('Ab12Cd');
+});
+
 test('a stage outlasts three rate limits in a row after a tool call', async () => {
   reply = () =>
     requests.length === 1

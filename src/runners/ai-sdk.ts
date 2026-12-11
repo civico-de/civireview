@@ -53,7 +53,11 @@ const BILLING_CODES = new Set([
   'organization_usage_limit_exceeded',
 ]);
 const apiErrorBody = z.object({
-  error: z.object({ code: z.string().nullish(), type: z.string().nullish() }),
+  error: z.object({
+    code: z.string().nullish(),
+    type: z.string().nullish(),
+    message: z.string().nullish(),
+  }),
 });
 
 function providerFailureReason(error: unknown, provider: ParsedModelSpec['provider']) {
@@ -73,7 +77,11 @@ function providerFailureReason(error: unknown, provider: ParsedModelSpec['provid
         cause.message,
       ));
   if (billing) return `Provider credit or spend limit reached (HTTP ${status})`;
-  if (status === 429) return 'Provider rate limited the request (HTTP 429)';
+  if (status === 429) {
+    const attempts = RetryError.isInstance(error) ? `, ${error.errors.length} attempts` : '';
+    const detail = (body?.message ?? cause.message).replace(/\borg-\w+/g, 'org-…').slice(0, 240);
+    return `Provider rate limited the request (HTTP 429${attempts}: ${detail})`;
+  }
   if (TRANSIENT_STATUSES.has(status)) return `Temporary provider failure (HTTP ${status})`;
 }
 
