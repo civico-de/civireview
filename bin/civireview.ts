@@ -122,6 +122,7 @@ Watch Options:
   --out <dir>                          Save each finished review of a public repo as <dir>/<owner>-<repo>-<pr>-<comment>/review.json
   --plan-work                          Discover ready work items and persist the mention queue
   --work-item <json>                   Revalidate and process one planned item
+  --retry-triage <owner/repo#id>       Triage the recorded CI failure of a waiting mention again
   --max-budget-usd <number>            Cap a worker review at stage boundaries
   --check-only                         Poll for pending mentions and print JSON without reviewing
   --include-closed                     Include closed/merged PRs in search mode (default)
@@ -351,6 +352,7 @@ async function main(): Promise<void> {
       state: { type: 'string' },
       'plan-work': { type: 'boolean', default: false },
       'work-item': { type: 'string' },
+      'retry-triage': { type: 'string' },
       'max-budget-usd': { type: 'string' },
       'check-only': { type: 'boolean', default: false },
       'include-closed': { type: 'boolean', default: false },
@@ -936,6 +938,9 @@ async function main(): Promise<void> {
       values['work-item'] === undefined ? undefined : parseWorkItem(values['work-item']);
     if ([checkOnly, planWork, Boolean(workItem)].filter(Boolean).length > 1)
       throw new Error('Choose a single watcher mode');
+    const retryTriage = values['retry-triage'];
+    if (retryTriage && (checkOnly || workItem))
+      throw new Error('--retry-triage needs a watcher pass that writes its state');
     const budget = parseOptionalPositiveNumber(values['max-budget-usd'], '--max-budget-usd', false);
     if (budget !== undefined)
       config.review.maxBudgetUsd = Math.min(config.review.maxBudgetUsd ?? budget, budget);
@@ -959,6 +964,7 @@ async function main(): Promise<void> {
       checkOnly,
       planWork,
       workItem,
+      retryTriage,
       statePath: values.state ? resolve(values.state) : config.watch?.statePath,
       outDir: values.out ? resolve(values.out) : undefined,
       mediaDir,

@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`--retry-triage owner/repo#commentId`**: an operator can triage a given-up CI failure of a waiting mention again without a new PR comment, also through the `retry_triage` input of the core watch workflow.
+
 - Public PR reviews link to a GitHub Actions artifact containing the captured
   browser screenshots and recordings. Files identify the check and the base
   or PR side. Local runs can save them with `--browser-media-dir`.

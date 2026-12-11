@@ -134,7 +134,10 @@ function setup(classification: 'relevant' | 'unknown' | 'flaky', initialCommand 
     },
   };
   const pass = (
-    options: Pick<WatcherOptions, 'checkOnly' | 'dryRun' | 'planWork' | 'workItem' | 'now'> = {},
+    options: Pick<
+      WatcherOptions,
+      'checkOnly' | 'dryRun' | 'planWork' | 'workItem' | 'now' | 'retryTriage'
+    > = {},
   ) =>
     runWatcherOnce({
       mode: 'notifications',
@@ -314,6 +317,47 @@ test('exhausting triage attempts preserves the full review request until green',
   run.setState('success');
   await run.pass();
   expect(run.reviews).toEqual([firstHead]);
+});
+
+test('--retry-triage runs a given-up triage once more and keeps the review waiting', async () => {
+  const run = setup('relevant');
+  run.disableTriage();
+  for (let attempt = 0; attempt < 3; attempt++) await run.pass();
+  expect((await run.pass()).waitingForCi).toHaveLength(1);
+  expect(run.triaged).toHaveLength(3);
+
+  run.disableTriage(false);
+  await run.pass({ retryTriage: 'civicrm/civicrm-core#100' });
+  expect(run.triaged).toHaveLength(4);
+  expect(run.notices).toHaveLength(1);
+  expect(run.notices[0]).toContain(failureReason);
+  expect(Object.values(run.persisted().ciActions ?? {})[0]?.retryTriage).toBeUndefined();
+
+  expect((await run.pass()).waitingForCi).toHaveLength(1);
+  expect(run.triaged).toHaveLength(4);
+  run.setState('success');
+  await run.pass();
+  expect(run.reviews).toEqual([firstHead]);
+});
+
+test('--retry-triage gives up again after three more failures instead of looping', async () => {
+  const run = setup('relevant');
+  run.disableTriage();
+  for (let attempt = 0; attempt < 3; attempt++) await run.pass();
+  await run.pass({ retryTriage: 'civicrm/civicrm-core#100' });
+  for (let attempt = 0; attempt < 4; attempt++) await run.pass();
+  expect(run.triaged).toHaveLength(6);
+  expect(run.persisted().failedAttempts).toEqual({});
+});
+
+test('--retry-triage rejects a comment that is not waiting for CI', async () => {
+  const run = setup('relevant');
+  await expect(run.pass({ retryTriage: 'civicrm/civicrm-core#999' })).rejects.toThrow(
+    'is not a mention waiting for CI',
+  );
+  await expect(run.pass({ retryTriage: 'civicrm-core#100' })).rejects.toThrow(
+    'expects owner/repo#commentId',
+  );
 });
 
 test('an unconfirmed submission consumes the head retry and still allows review after green', async () => {

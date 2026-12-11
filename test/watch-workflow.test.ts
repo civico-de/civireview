@@ -51,6 +51,7 @@ function harness() {
     BOT_LOGIN: 'civireview',
     ALLOW_ASSOCIATIONS: '',
     ALLOW_USERS: '',
+    RETRY_TRIAGE: '',
   };
   return {
     cwd,
@@ -85,9 +86,18 @@ test('poll serializes typed overrides and passes the planner a dry run without w
   expect(shell.args()).toContain('--plan-work');
   expect(shell.args()).toContain('--dry-run');
   expect(shell.args()).not.toContain('--check-only');
+  expect(shell.args()).not.toContain('--retry-triage');
   expect(JSON.parse(readFileSync(join(shell.cwd, '.civireview-state/plan.json'), 'utf8'))).toEqual(
     {},
   );
+});
+
+test('poll hands a requested triage retry to the planner', () => {
+  const shell = harness();
+  const plan = step('watch-core.yml', 'poll', 'Find eligible PRs');
+  expect(shell.run(plan, { RETRY_TRIAGE: 'civicrm/civicrm-core#42' }).status).toBe(0);
+  const args = shell.args();
+  expect(args[args.indexOf('--retry-triage') + 1]).toBe('civicrm/civicrm-core#42');
 });
 
 test('each worker passes only its reserved item to the watcher and enforces the review options', () => {

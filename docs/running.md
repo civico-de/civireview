@@ -186,6 +186,13 @@ The watcher keeps processed comment ids and the budget records in a state file
 review is skipped unless the mention says `--full`. A mention whose processing fails
 counts against the budget and is given up after three attempts.
 
+A given-up CI triage leaves the mention waiting for green CI. To triage the same
+failure again without a new comment, run the poll once with
+`--retry-triage owner/repo#commentId`; on GitHub Actions, dispatch *Watch CiviCRM
+Core PRs* with `retry_triage` set and `dry_run` off. The mention gets three new
+attempts. An assessment the bot already posted is not repeated: that takes
+`@civireview retriage`.
+
 When the proof of fix or the base-test regression gets no test result from either side
 (no JUnit report and a non-zero exit on both, or a report without a single test case),
 the harness broke, not the PR: side A runs the unchanged base.

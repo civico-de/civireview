@@ -6,7 +6,7 @@ import { resolveModels } from '../config/loader.ts';
 import type { AuthorAssociation, ResolvedCiviReviewConfig } from '../config/schema.ts';
 import { runReviewPipeline, runThreadReply } from '../engine/pipeline.ts';
 import { fetchJenkinsStatus } from '../evidence/jenkins.ts';
-import { completeCiRequest, rememberCiMention } from './ci-queue.ts';
+import { completeCiRequest, rememberCiMention, requestTriageRetry } from './ci-queue.ts';
 import {
   discoverWork,
   readyWorkItem,
@@ -118,6 +118,8 @@ export interface WatcherOptions {
   checkOnly?: boolean;
   planWork?: boolean;
   workItem?: WatchWorkItem;
+  /** `owner/repo#commentId` of a waiting mention whose recorded CI triage runs again. */
+  retryTriage?: string;
   /** Poll CI and handle failures on a runner without the review checkout. */
   ciOnly?: boolean;
   statePath?: string;
@@ -296,6 +298,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
 
   const state = loadSeenState(statePath);
   if (!state.recentRuns) state.recentRuns = [];
+  if (options.retryTriage) {
+    const key = requestTriageRetry(state, options.retryTriage);
+    options.logger?.info(`CI triage for ${key} runs again`);
+  }
   const runsBefore = state.recentRuns.length;
   const work: WatchWorkItem[] = [];
   const seenKeys = new Set(state.seenCommentKeys);
@@ -417,7 +423,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
         ci.state === 'waiting' ||
         (ci.state === 'failure' &&
           (!ci.failureId ||
-            (!retriage && previous?.failureId === ci.failureId && !previous.retryUnconfirmed))))
+            (!retriage &&
+              previous?.failureId === ci.failureId &&
+              !previous.retryUnconfirmed &&
+              !previous.retryTriage))))
     ) {
       if ((!options.checkOnly || options.planWork) && !options.dryRun) {
         await noticeSilentCi(octokit, mention, ci, botLogin, cachedComments, {
@@ -808,6 +817,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             failureId: ci.failureId,
             retried: Boolean(state.ciActions[ciKey]?.retried),
           };
+          delete state.ciActions[ciKey].retryTriage;
           delete state.failedAttempts[key];
         } else if (giveUp) {
           seenKeys.add(key);
@@ -910,9 +920,11 @@ export async function runWatcher(options: WatcherOptions): Promise<WatcherPassRe
   }
 
   const intervalMs = Math.max(5, options.intervalSec ?? 60) * 1000;
+  let pass = options;
   while (!options.signal?.aborted) {
     try {
-      await runWatcherOnce(options);
+      await runWatcherOnce(pass);
+      pass = { ...options, retryTriage: undefined };
     } catch (err) {
       options.logger?.warn(
         `Watcher poll error: ${err instanceof Error ? err.message : String(err)}`,

@@ -18,6 +18,21 @@ export function completeCiRequest(state: SeenState, key: string, seenKeys: Set<s
   if (state.failedAttempts) delete state.failedAttempts[key];
 }
 
+/** Lets a mention waiting for CI run triage again on a failure already recorded for its PR. */
+export function requestTriageRetry(state: SeenState, target: string): string {
+  const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(target);
+  if (!match) throw new Error('--retry-triage expects owner/repo#commentId');
+  const key = makeCommentKey(match[1]!, Number(match[2]));
+  const queued = state.ciQueue?.[key];
+  if (!queued) throw new Error(`${target} is not a mention waiting for CI`);
+  const prefix = `${queued.repoFullName.toLowerCase()}#${queued.prNumber}@`;
+  const heads = Object.entries(state.ciActions ?? {}).filter(([head]) => head.startsWith(prefix));
+  if (!heads.length) throw new Error(`No CI triage is recorded for ${target}`);
+  for (const [, action] of heads) action.retryTriage = true;
+  if (state.failedAttempts) delete state.failedAttempts[key];
+  return key;
+}
+
 export function rememberCiMention(
   state: SeenState,
   mention: Pick<

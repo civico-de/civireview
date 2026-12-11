@@ -199,7 +199,16 @@ export interface SeenState {
     string,
     Pick<WatcherMention, 'repoFullName' | 'prNumber' | 'commentId' | 'commentKind' | 'threadId'>
   >;
-  ciActions?: Record<string, { failureId: string; retried: boolean; retryUnconfirmed?: boolean }>;
+  ciActions?: Record<
+    string,
+    {
+      failureId: string;
+      retried: boolean;
+      retryUnconfirmed?: boolean;
+      /** Set by `--retry-triage`: triage this failure again although it was recorded. */
+      retryTriage?: boolean;
+    }
+  >;
   /** When the poller first saw a head (`repo#pr@sha`) without any CI result. */
   silentSince?: Record<string, string>;
   /** Failed processing attempts per comment key; a mention is given up after a few. */

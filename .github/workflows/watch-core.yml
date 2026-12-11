@@ -36,6 +36,11 @@ on:
         required: false
         type: string
         default: '1440'
+      retry_triage:
+        description: Triage a waiting mention again (owner/repo#commentId); run with dry_run off
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -109,6 +114,7 @@ jobs:
           WAIT_FOR_CI: ${{ vars.CIVIREVIEW_WAIT_FOR_CI || 'true' }}
           TRIGGER_STR: ${{ vars.CIVIREVIEW_TRIGGER || '@civireview' }}
           BOT_LOGIN: ${{ vars.CIVIREVIEW_BOT_LOGIN || 'civireview' }}
+          RETRY_TRIAGE: ${{ inputs.retry_triage }}
         run: |
           set -euo pipefail
           : "${GITHUB_TOKEN:?Missing CIVIREVIEW_GITHUB_TOKEN}"
@@ -136,6 +142,9 @@ jobs:
           fi
           if [ -n "$ALLOW_USERS" ]; then
             ARGS+=(--allow "$ALLOW_USERS")
+          fi
+          if [ -n "$RETRY_TRIAGE" ]; then
+            ARGS+=(--retry-triage "$RETRY_TRIAGE")
           fi
 
           if [[ "$DRY_RUN" == true ]]; then ARGS+=(--dry-run); fi
