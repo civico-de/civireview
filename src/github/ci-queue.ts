@@ -39,7 +39,8 @@ export async function requestRetry(
   if (queued) {
     const prefix = `${queued.repoFullName.toLowerCase()}#${queued.prNumber}@`;
     const heads = Object.entries(state.ciActions ?? {}).filter(([head]) => head.startsWith(prefix));
-    if (!heads.length) throw new Error(`${target} is waiting for CI without a recorded triage`);
+    // A queued mention without a triage record is a review with attempts reset.
+    if (!heads.length) return { key, kind: 'mention' };
     for (const [, action] of heads) action.retryTriage = true;
     return { key, kind: 'triage' };
   }

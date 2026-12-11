@@ -373,6 +373,21 @@ test('--retry rejects an unknown comment and a malformed target', async () => {
   );
 });
 
+test('--retry resets the attempts of a failed review that is still queued', async () => {
+  const run = setup('relevant');
+  run.setState('success');
+  run.disableReview();
+  for (let attempt = 0; attempt < 2; attempt++) expect((await run.pass()).failed).toHaveLength(1);
+
+  expect((await run.pass({ retry: 'civicrm/civicrm-core#100' })).failed).toHaveLength(1);
+  expect((await run.pass()).failed).toHaveLength(1);
+  expect(run.persisted().seenCommentKeys).not.toContain('civicrm/civicrm-core#100');
+
+  run.disableReview(false);
+  await run.pass();
+  expect(run.reviews).toEqual([firstHead]);
+});
+
 test('--retry queues a given-up review again, which then runs once', async () => {
   const run = setup('relevant');
   run.setState('success');

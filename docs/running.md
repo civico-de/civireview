@@ -189,8 +189,8 @@ counts against the budget and is given up after three attempts.
 To process a mention again without a new comment, run the poll once with
 `--retry owner/repo#commentId`; on GitHub Actions, dispatch *Watch CiviCRM Core PRs*
 with `retry` set and `dry_run` off. A given-up review or reply returns to the queue;
-a mention waiting for green CI gets its recorded CI triage once more. Either way it
-has three new attempts. A review of the same head, or a CI assessment the bot already
+a mention waiting for green CI gets its recorded CI triage once more, and a queued
+mention without one is simply tried again. Either way it has three new attempts. A review of the same head, or a CI assessment the bot already
 posted, is not repeated: those take `--full` or `@civireview retriage` in a comment.
 
 When the proof of fix or the base-test regression gets no test result from either side
@@ -275,4 +275,6 @@ polls through the poll workflow on the default branch.
 [`scripts/external-cron-trigger.sh`](../scripts/external-cron-trigger.sh)
 dispatches the workflow from an external scheduler for faster pickup: every minute it
 reads the repository's newest comments and starts the workflow when one on a pull request
-carries the trigger. Its configuration is described at the top of the script.
+carries the trigger. While idle it also resumes when a watcher run started elsewhere,
+such as a `retry` dispatch, still reports waiting work. Its configuration is described
+at the top of the script.
