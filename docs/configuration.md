@@ -70,7 +70,8 @@ as optional Actions secrets.
 Before the first model response, the runner advances for a missing key, HTTP 401,
 exhausted credits or spend limits, rate limits, and temporary provider failures
 (HTTP 408, 429, 500, 502, 503, 504, and 529). For Anthropic, a 400 advances the
-list only when the response explicitly reports a low credit balance. The runner
+list only when the response reports a low credit balance or a reached usage
+limit. The runner
 honors SDK retries within the stage deadline. Once a model has responded, a
 failure stops the stage to avoid repeating tool work. The runner logs each
 switch and records the model that completes the stage.

@@ -67,7 +67,9 @@ function providerFailureReason(error: unknown, provider: ParsedModelSpec['provid
       [body?.code, body?.type].some((code) => code != null && BILLING_CODES.has(code))) ||
     (provider === 'anthropic' &&
       status === 400 &&
-      /^Your credit balance is too low\b/i.test(cause.message));
+      /^(Your credit balance is too low|You have reached your specified API usage limits)\b/i.test(
+        cause.message,
+      ));
   if (billing) return `Provider credit or spend limit reached (HTTP ${status})`;
   if (status === 429) return 'Provider rate limited the request (HTTP 429)';
   if (TRANSIENT_STATUSES.has(status)) return `Temporary provider failure (HTTP ${status})`;

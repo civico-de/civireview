@@ -189,12 +189,13 @@ test.each([429, 503, 529])('tries the next key after SDK retries for HTTP %s', a
   ]);
 });
 
-test('switches providers when the Anthropic balance is too low', async () => {
+test.each([
+  'Your credit balance is too low to access the Anthropic API.',
+  'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.',
+])('switches providers on the Anthropic billing reply "%s"', async (message) => {
   process.env.CIVIREVIEW_MODEL_FALLBACKS = JSON.stringify({ anthropic: [{ model: fallback }] });
   reply = (req) =>
-    req.endpoint === '/v1/messages'
-      ? rejected(400, 'Your credit balance is too low to access the Anthropic API.')
-      : openAiResponse(req.body.model);
+    req.endpoint === '/v1/messages' ? rejected(400, message) : openAiResponse(req.body.model);
 
   expect((await review()).model).toBe(fallback);
   expect(requests.map(({ endpoint }) => endpoint)).toEqual(['/v1/messages', '/v1/responses']);
