@@ -6,7 +6,7 @@ import { resolveModels } from '../config/loader.ts';
 import type { AuthorAssociation, ResolvedCiviReviewConfig } from '../config/schema.ts';
 import { runReviewPipeline, runThreadReply } from '../engine/pipeline.ts';
 import { fetchJenkinsStatus } from '../evidence/jenkins.ts';
-import { completeCiRequest, rememberCiMention, requestTriageRetry } from './ci-queue.ts';
+import { completeCiRequest, rememberCiMention, requestRetry } from './ci-queue.ts';
 import {
   discoverWork,
   readyWorkItem,
@@ -118,8 +118,8 @@ export interface WatcherOptions {
   checkOnly?: boolean;
   planWork?: boolean;
   workItem?: WatchWorkItem;
-  /** `owner/repo#commentId` of a waiting mention whose recorded CI triage runs again. */
-  retryTriage?: string;
+  /** `owner/repo#commentId` of a waiting or given-up mention to process again. */
+  retry?: string;
   /** Poll CI and handle failures on a runner without the review checkout. */
   ciOnly?: boolean;
   statePath?: string;
@@ -298,9 +298,11 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
 
   const state = loadSeenState(statePath);
   if (!state.recentRuns) state.recentRuns = [];
-  if (options.retryTriage) {
-    const key = requestTriageRetry(state, options.retryTriage);
-    options.logger?.info(`CI triage for ${key} runs again`);
+  if (options.retry) {
+    const { key, kind } = await requestRetry(state, options.retry, octokit);
+    options.logger?.info(
+      kind === 'triage' ? `CI triage for ${key} runs again` : `Mention ${key} is queued again`,
+    );
   }
   const runsBefore = state.recentRuns.length;
   const work: WatchWorkItem[] = [];
@@ -924,7 +926,7 @@ export async function runWatcher(options: WatcherOptions): Promise<WatcherPassRe
   while (!options.signal?.aborted) {
     try {
       await runWatcherOnce(pass);
-      pass = { ...options, retryTriage: undefined };
+      pass = { ...options, retry: undefined };
     } catch (err) {
       options.logger?.warn(
         `Watcher poll error: ${err instanceof Error ? err.message : String(err)}`,

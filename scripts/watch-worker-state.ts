@@ -35,6 +35,7 @@ export function projectWorkerState(state: SeenState, item: Target): SeenState {
         : {},
     ciActions: Object.fromEntries(actions),
     failedAttempts: state.failedAttempts?.[key] ? { [key]: state.failedAttempts[key] } : {},
+    ...(state.retryKeys?.includes(key) && { retryKeys: [key] }),
   };
 }
 
@@ -45,7 +46,19 @@ export function prepareWorkerState(
 ): SeenState {
   if (!bootstrap) return state;
   const seed = projectWorkerState(bootstrap, item);
-  const ciActions = { ...state.ciActions };
+  const key = makeCommentKey(item.repoFullName, item.commentId);
+  // An operator retry overrides the worker's own record of a given-up mention.
+  const retried = seed.retryKeys?.includes(key);
+  const own = retried
+    ? {
+        ...state,
+        seenCommentKeys: state.seenCommentKeys.filter((seen) => seen !== key),
+        failedAttempts: Object.fromEntries(
+          Object.entries(state.failedAttempts ?? {}).filter(([k]) => k !== key),
+        ),
+      }
+    : state;
+  const ciActions = { ...own.ciActions };
   for (const [head, acknowledged] of Object.entries(seed.ciActions ?? {})) {
     const local = ciActions[head];
     // Preserve a submitted retry even when its worker finished without a receipt.
@@ -53,11 +66,11 @@ export function prepareWorkerState(
       local?.retryUnconfirmed || (local?.retried && !acknowledged.retried) ? local : acknowledged;
   }
   return {
-    ...state,
-    seenCommentKeys: [...new Set([...seed.seenCommentKeys, ...state.seenCommentKeys])],
-    ciQueue: { ...seed.ciQueue, ...state.ciQueue },
+    ...own,
+    seenCommentKeys: [...new Set([...seed.seenCommentKeys, ...own.seenCommentKeys])],
+    ciQueue: { ...seed.ciQueue, ...own.ciQueue },
     ciActions,
-    failedAttempts: { ...seed.failedAttempts, ...state.failedAttempts },
+    failedAttempts: { ...seed.failedAttempts, ...own.failedAttempts },
   };
 }
 

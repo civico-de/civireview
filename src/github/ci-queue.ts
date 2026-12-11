@@ -18,19 +18,67 @@ export function completeCiRequest(state: SeenState, key: string, seenKeys: Set<s
   if (state.failedAttempts) delete state.failedAttempts[key];
 }
 
-/** Lets a mention waiting for CI run triage again on a failure already recorded for its PR. */
-export function requestTriageRetry(state: SeenState, target: string): string {
-  const match = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(target);
-  if (!match) throw new Error('--retry-triage expects owner/repo#commentId');
-  const key = makeCommentKey(match[1]!, Number(match[2]));
-  const queued = state.ciQueue?.[key];
-  if (!queued) throw new Error(`${target} is not a mention waiting for CI`);
-  const prefix = `${queued.repoFullName.toLowerCase()}#${queued.prNumber}@`;
-  const heads = Object.entries(state.ciActions ?? {}).filter(([head]) => head.startsWith(prefix));
-  if (!heads.length) throw new Error(`No CI triage is recorded for ${target}`);
-  for (const [, action] of heads) action.retryTriage = true;
+/**
+ * Lets an operator process a mention again: a waiting mention gets its recorded CI triage
+ * once more, a given-up one returns to the queue.
+ */
+export async function requestRetry(
+  state: SeenState,
+  target: string,
+  octokit: WatcherOctokit,
+): Promise<{ key: string; kind: 'triage' | 'mention' }> {
+  const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(target);
+  if (!match) throw new Error('--retry expects owner/repo#commentId');
+  const [, owner, repo, id] = match as unknown as [string, string, string, string];
+  const repoFullName = `${owner}/${repo}`;
+  const commentId = Number(id);
+  const key = makeCommentKey(repoFullName, commentId);
   if (state.failedAttempts) delete state.failedAttempts[key];
-  return key;
+
+  const queued = state.ciQueue?.[key];
+  if (queued) {
+    const prefix = `${queued.repoFullName.toLowerCase()}#${queued.prNumber}@`;
+    const heads = Object.entries(state.ciActions ?? {}).filter(([head]) => head.startsWith(prefix));
+    if (!heads.length) throw new Error(`${target} is waiting for CI without a recorded triage`);
+    for (const [, action] of heads) action.retryTriage = true;
+    return { key, kind: 'triage' };
+  }
+  if (!state.seenCommentKeys.includes(key)) {
+    throw new Error(`${target} is neither waiting for CI nor processed`);
+  }
+
+  const comment = await readPrComment(octokit, owner, repo, commentId);
+  state.seenCommentKeys = state.seenCommentKeys.filter((seen) => seen !== key);
+  state.ciQueue = {
+    ...state.ciQueue,
+    [key]: { repoFullName, prNumber: comment.prNumber, commentId, commentKind: comment.kind },
+  };
+  state.retryKeys = [...new Set([...(state.retryKeys ?? []), key])];
+  return { key, kind: 'mention' };
+}
+
+async function readPrComment(
+  octokit: WatcherOctokit,
+  owner: string,
+  repo: string,
+  commentId: number,
+): Promise<{ prNumber: number; kind: WatcherMention['commentKind'] }> {
+  const readers = [
+    ['issue_comment', octokit.rest.issues.getComment],
+    ['review_comment', octokit.rest.pulls.getReviewComment],
+  ] as const;
+  for (const [kind, read] of readers) {
+    if (!read) continue;
+    try {
+      const { data } = await read({ owner, repo, comment_id: commentId });
+      const pr = data.html_url?.match(/\/pull\/(\d+)(?:[#/?]|$)/i)?.[1];
+      if (!pr) throw new Error(`Comment ${commentId} is not on a pull request`);
+      return { prNumber: Number(pr), kind };
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) throw error;
+    }
+  }
+  throw new Error(`Comment ${commentId} not found in ${owner}/${repo}`);
 }
 
 export function rememberCiMention(

@@ -205,7 +205,7 @@ export interface SeenState {
       failureId: string;
       retried: boolean;
       retryUnconfirmed?: boolean;
-      /** Set by `--retry-triage`: triage this failure again although it was recorded. */
+      /** Set by `--retry`: triage this failure again although it was recorded. */
       retryTriage?: boolean;
     }
   >;
@@ -213,6 +213,8 @@ export interface SeenState {
   silentSince?: Record<string, string>;
   /** Failed processing attempts per comment key; a mention is given up after a few. */
   failedAttempts?: Record<string, number>;
+  /** Comment keys an operator asked to process again although a worker marked them seen. */
+  retryKeys?: string[];
 }
 
 export function loadSeenState(statePath: string): SeenState {
@@ -257,6 +259,7 @@ export function loadSeenState(statePath: string): SeenState {
       ? { silentSince: raw.silentSince }
       : {}),
     failedAttempts,
+    ...(Array.isArray(raw.retryKeys) ? { retryKeys: raw.retryKeys.map(String) } : {}),
   };
 }
 
@@ -292,6 +295,7 @@ export function saveSeenState(
     ...(state.failedAttempts && Object.keys(state.failedAttempts).length > 0
       ? { failedAttempts: state.failedAttempts }
       : {}),
+    ...(state.retryKeys?.length ? { retryKeys: state.retryKeys } : {}),
   };
   // Write-then-rename so an interrupted write never leaves a truncated state file.
   const tmpPath = `${statePath}.tmp`;

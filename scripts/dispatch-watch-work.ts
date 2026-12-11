@@ -122,6 +122,7 @@ function applyReceipt(state: SeenState, entry: Lease, input: Receipt) {
   state.recentRuns.push(...receipt.runs);
   if (entry.id.startsWith('preview~')) return;
   const key = makeCommentKey(item.repoFullName, item.commentId);
+  state.retryKeys = state.retryKeys?.filter((retried) => retried !== key);
   if (scoped.seenCommentKeys.includes(key) && !state.seenCommentKeys.includes(key))
     state.seenCommentKeys.push(key);
   state.ciActions = { ...state.ciActions, ...scoped.ciActions };

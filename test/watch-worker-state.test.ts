@@ -36,6 +36,15 @@ test('only the targeted comment and PR history travel between poll and worker', 
       .failedAttempts,
   ).toEqual({ [key]: 2 });
 });
+test("an operator retry clears the worker's own record of a given-up mention", () => {
+  const given = { seenCommentKeys: [key, 'other/repo#7'], failedAttempts: { [key]: 2 } };
+  const restored = prepareWorkerState(given, item, { seenCommentKeys: [], retryKeys: [key] });
+  expect(restored.seenCommentKeys).toEqual(['other/repo#7']);
+  expect(restored.failedAttempts).toEqual({});
+  expect(restored.retryKeys).toBeUndefined();
+  expect(prepareWorkerState(given, item, { seenCommentKeys: [] }).seenCommentKeys).toContain(key);
+});
+
 test("a triage retry requested by the poller replaces the worker's given-up record", () => {
   const local = { failureId: 'f', retried: false };
   const requested = { ...local, retryTriage: true };

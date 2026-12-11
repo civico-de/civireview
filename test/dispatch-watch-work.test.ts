@@ -137,6 +137,22 @@ describe('PR worker dispatcher', () => {
     expect(allocate(state, [], [a], limits, now)).toHaveLength(1);
   });
 
+  test('a live receipt settles an operator retry', async () => {
+    const a = work(6);
+    const key = makeCommentKey(a.repoFullName, a.commentId);
+    const state = { ...initial(), ciQueue: { [key]: a }, retryKeys: [key, 'other/repo#1'] };
+    const leases = allocate(state, [], [a], limits, now);
+    expect(leases).toHaveLength(1);
+    const receipt = makeWorkerReceipt({ seenCommentKeys: [key], ciActions: {} }, a, {
+      drained: true,
+      runs: [history(a, 0.3)],
+      estimatedUsd: 0.3,
+    });
+    await reconcile(state, leases, now, [remote(leases[0]!)], async () => receipt);
+    expect(state.retryKeys).toEqual(['other/repo#1']);
+    expect(state.seenCommentKeys).toContain(key);
+  });
+
   test('a lost or rejected dispatch eventually releases its slot; an active job never expires', async () => {
     const leases = allocate(initial(), [], [work(1)], limits, now);
     expect(await reconcile(initial(), leases, now + 60000, [], absent)).toEqual(leases);
