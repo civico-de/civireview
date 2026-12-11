@@ -42,6 +42,8 @@ import { liveProbeTool } from './live-prove.ts';
 const MAX_IMAGES_PER_STAGE = 6;
 const MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024;
 const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
+// Backoff of 2+4+8+16+32 s outlasts a per-minute token window; the stage deadline still caps it.
+const SDK_MAX_RETRIES = 5;
 const BILLING_CODES = new Set([
   'insufficient_quota',
   'credit_balance_exhausted',
@@ -337,6 +339,7 @@ export class AiSdkRunner implements StageRunner {
         model,
         instructions,
         tools,
+        maxRetries: SDK_MAX_RETRIES,
         stopWhen: stepCountIs(maxSteps),
         // Guarantee the final step always emits the structured JSON object instead
         // of burning the last step on a tool call (which causes AI SDK to throw
@@ -414,6 +417,7 @@ export class AiSdkRunner implements StageRunner {
               model,
               instructions,
               tools,
+              maxRetries: SDK_MAX_RETRIES,
               toolChoice: 'none',
               messages: [
                 userMessage,

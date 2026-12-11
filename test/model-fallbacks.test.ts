@@ -177,17 +177,18 @@ test('keeps a working primary key', async () => {
   expect(requests.map(({ key }) => key)).toEqual(['test-anthropic-primary']);
 });
 
-test.each([429, 503, 529])('tries the next key after SDK retries for HTTP %s', async (status) => {
-  reply = (req) => (req.key === 'test-anthropic-backup' ? anthropicResponse() : rejected(status));
+test.each([429, 503, 529])(
+  'tries the next key after five SDK retries for HTTP %s',
+  async (status) => {
+    reply = (req) => (req.key === 'test-anthropic-backup' ? anthropicResponse() : rejected(status));
 
-  expect((await review()).model).toBe(primary);
-  expect(requests.map(({ key }) => key)).toEqual([
-    'test-anthropic-primary',
-    'test-anthropic-primary',
-    'test-anthropic-primary',
-    'test-anthropic-backup',
-  ]);
-});
+    expect((await review()).model).toBe(primary);
+    expect(requests.map(({ key }) => key)).toEqual([
+      ...Array(6).fill('test-anthropic-primary'),
+      'test-anthropic-backup',
+    ]);
+  },
+);
 
 test.each([
   'Your credit balance is too low to access the Anthropic API.',
@@ -235,9 +236,21 @@ test.each([401, 429])('does not replay a stage after a tool call and HTTP %s', a
 
   await expect(review()).rejects.toThrow('after a model response');
   expect(requests.map(({ key }) => key)).toEqual(
-    Array(status === 401 ? 2 : 4).fill('test-anthropic-primary'),
+    Array(status === 401 ? 2 : 7).fill('test-anthropic-primary'),
   );
   expect(JSON.stringify(requests[1]!.body)).toContain('fixture tool result');
+});
+
+test('a stage outlasts three rate limits in a row after a tool call', async () => {
+  reply = () =>
+    requests.length === 1
+      ? anthropicResponse({ toolCall: true })
+      : requests.length <= 4
+        ? rejected(429)
+        : anthropicResponse();
+
+  expect((await review()).output).toEqual({ verdict: 'ok' });
+  expect(requests).toHaveLength(5);
 });
 
 test('does not start another stage when response repair gets an authentication error', async () => {
