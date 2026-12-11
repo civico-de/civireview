@@ -392,3 +392,50 @@ test('a console exceeding the read limit never attributes a partial diagnostic',
   expect(report.styleDiagnostics).toBeUndefined();
   expect(report.jenkinsFailureDetails?.[0]).toContain('first 2 MiB');
 });
+
+test('a job without a test report hands its console error lines to triage', async () => {
+  const html = SAMPLE_DUDERINO_FAILED_HTML.replace(
+    /<tr><td><a href="https:\/\/test\.civicrm\.org\/job\/CiviCRM-Style[\s\S]*?<\/tr>\n/,
+    '',
+  ).replace(/<div><a href="[^"]*testReport">[\s\S]*?<\/a><\/div>/, '<div></div>');
+  const consoleText = [
+    'Installing CiviCRM',
+    'PDOException: SQLSTATE[HY000]: General error: 2006 MySQL server has gone away',
+    'PDOException: SQLSTATE[HY000]: General error: 2006 MySQL server has gone away',
+    '[mysql] Kill process (pid=585, sig=15)',
+    "ERROR: Step 'Publish xUnit test result report' failed",
+  ].join('\n');
+  const fetchFor = (consoleStatus: number) =>
+    (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/tasks?filter=failed')) return new Response(html);
+      expect(url).toBe('https://test.civicrm.org/job/CiviCRM-Test/257689/consoleText');
+      return new Response(consoleText, { status: consoleStatus });
+    }) as typeof fetch;
+  const statuses = [
+    {
+      context: 'CiviCRM-PR',
+      state: 'failure',
+      targetUrl: 'https://test.civicrm.org/duderino/batch/CiviCRM-PR/1',
+    },
+  ];
+
+  const report = await fetchJenkinsStatus({
+    statuses,
+    jenkinsUser: 'user',
+    jenkinsToken: 'fixture',
+    fetchImpl: fetchFor(200),
+  });
+  expect(report.failureEvidenceComplete).toBe(false);
+  expect(report.jenkinsFailureDetails).toEqual([
+    'CiviCRM-Test #257689 (drupal-clean php82m57 phpunit-e2e phpunit-uf) (no JUnit test report; console errors:\nPDOException: SQLSTATE[HY000]: General error: 2006 MySQL server has gone away)',
+  ]);
+
+  const denied = await fetchJenkinsStatus({
+    statuses,
+    jenkinsUser: 'user',
+    jenkinsToken: 'fixture',
+    fetchImpl: fetchFor(403),
+  });
+  expect(denied.jenkinsFailureDetails?.[0]).toEndWith('(no JUnit test report — see console)');
+});

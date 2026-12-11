@@ -230,15 +230,16 @@ function parseStyleDiagnostics(log: string): StyleDiagnostic[] {
   return [...diagnostics.values()];
 }
 
-async function styleConsole(
+async function readConsole(
+  job: string,
   build: string,
   fetchFn: typeof fetch,
   timeoutMs: number,
   auth?: string,
-) {
+): Promise<{ log: string; truncated: boolean } | { reason: string }> {
   if (!auth) return { reason: 'Jenkins console credentials unavailable' };
   try {
-    const response = await fetchFn(`${JENKINS_BASE}/job/CiviCRM-Style/${build}/consoleText`, {
+    const response = await fetchFn(`${JENKINS_BASE}/job/${job}/${build}/consoleText`, {
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
       headers: { Accept: 'text/plain', Authorization: auth },
@@ -249,31 +250,53 @@ async function styleConsole(
     const decoder = new TextDecoder();
     let remaining = 2 * 1024 * 1024;
     let log = '';
-    let truncated = false;
     while (true) {
       const { done, value } = await reader.read();
-      if (done) {
-        log += decoder.decode();
-        break;
-      }
+      if (done) return { log: log + decoder.decode(), truncated: false };
       log += decoder.decode(value.subarray(0, remaining), { stream: true });
       if (value.length > remaining) {
         await reader.cancel();
-        log = log.slice(0, log.lastIndexOf('\n') + 1);
-        truncated = true;
-        break;
+        return { log: log.slice(0, log.lastIndexOf('\n') + 1), truncated: true };
       }
       remaining -= value.length;
     }
-    const diagnostics = parseStyleDiagnostics(log);
-    if (!diagnostics.length && truncated)
-      return { reason: 'no recognized style diagnostics in first 2 MiB of Jenkins console' };
-    return diagnostics.length
-      ? { diagnostics }
-      : { reason: 'no recognized style diagnostics in Jenkins console' };
   } catch {
     return { reason: 'Jenkins console request failed' };
   }
+}
+
+async function styleConsole(
+  build: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  auth?: string,
+): Promise<
+  { diagnostics: StyleDiagnostic[]; reason?: never } | { reason: string; diagnostics?: never }
+> {
+  const result = await readConsole('CiviCRM-Style', build, fetchFn, timeoutMs, auth);
+  if ('reason' in result) return result;
+  const diagnostics = parseStyleDiagnostics(result.log);
+  if (diagnostics.length) return { diagnostics };
+  return {
+    reason: result.truncated
+      ? 'no recognized style diagnostics in first 2 MiB of Jenkins console'
+      : 'no recognized style diagnostics in Jenkins console',
+  };
+}
+
+const CONSOLE_FAILURE_RE =
+  /fatal error|uncaught|server has gone away|out of memory|segmentation fault|no space left|\bkilled\b|timed out|exceeded/i;
+
+/** The distinct error lines of a build log, for a job that left no test report. */
+export function consoleFailureLines(log: string): string[] {
+  const lines = new Set<string>();
+  for (const raw of log.split(/\r?\n/)) {
+    const line = Bun.stripANSI(raw).trim();
+    if (!CONSOLE_FAILURE_RE.test(line) || /Kill process \(pid=/.test(line)) continue;
+    lines.add(line.slice(0, 300));
+    if (lines.size === 8) break;
+  }
+  return [...lines];
 }
 
 interface ExtractedJenkinsCase {
@@ -377,6 +400,7 @@ export async function fetchJenkinsStatus(
     expectedFailures?: number;
   }> = [];
   const styleBuilds = new Map<string, string>();
+  const noReportJobs: Array<{ job: string; build: string; header: string }> = [];
   const styleDiagnostics: StyleDiagnostic[] = [];
   let failureEvidenceComplete = true;
 
@@ -426,7 +450,7 @@ export async function fetchJenkinsStatus(
             ) {
               failureEvidenceComplete = false;
             }
-            jenkinsFailureDetails.push(`${header} (no JUnit test report — see console)`);
+            noReportJobs.push({ job: task.job, build: task.build, header });
           }
         }
       } else {
@@ -463,6 +487,16 @@ export async function fetchJenkinsStatus(
         header: `${directMatch[2]} #${directMatch[3]}`,
       });
     }
+  }
+
+  for (const { job, build, header } of noReportJobs) {
+    const result = await readConsole(job, build, fetchFn, timeoutMs, authHeader);
+    const lines = 'reason' in result ? [] : consoleFailureLines(result.log);
+    jenkinsFailureDetails.push(
+      lines.length
+        ? `${header} (no JUnit test report; console errors:\n${lines.join('\n')})`
+        : `${header} (no JUnit test report — see console)`,
+    );
   }
 
   for (const [build, header] of styleBuilds) {
