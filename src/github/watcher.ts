@@ -339,9 +339,12 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
   const readCi = options.deps?.readHeadCi ?? readHeadCi;
   const waitForCi = options.waitForCi ?? options.config.watch?.waitForCi;
 
-  for (const mention of mentions) {
-    const key = makeCommentKey(mention.repoFullName, mention.commentId);
+  for (const found of mentions) {
+    const key = makeCommentKey(found.repoFullName, found.commentId);
     if (seenKeys.has(key)) continue;
+    // An operator retry runs the mention again in full, even after a posted review.
+    const retried = state.retryKeys?.includes(key) ?? false;
+    const mention = retried ? { ...found, flags: { ...found.flags, full: true } } : found;
 
     const prCacheKey = `${mention.repoFullName.toLowerCase()}#${mention.prNumber}`;
     const cachedComments = prCommentsCache.get(prCacheKey);
@@ -355,12 +358,14 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       if (!options.dryRun) saveSeenState(statePath, state, nowFn());
     };
 
-    const preflightDuplicateReason = await preflight(mention, {
-      prCacheKey,
-      cachedComments,
-      isThreadReply,
-      checkReviews: !retriage && !options.onProcessMention,
-    });
+    const preflightDuplicateReason = retried
+      ? undefined
+      : await preflight(mention, {
+          prCacheKey,
+          cachedComments,
+          isThreadReply,
+          checkReviews: !retriage && !options.onProcessMention,
+        });
 
     if (preflightDuplicateReason) {
       options.logger?.info(
@@ -707,9 +712,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
             }
           }
           const duplicate =
-            extractAllReviewedMarkers(bundle.comments, botLogin).some(
-              (m) => m.triggerCommentId === mention.commentId,
-            ) ||
+            (!retried &&
+              extractAllReviewedMarkers(bundle.comments, botLogin).some(
+                (m) => m.triggerCommentId === mention.commentId,
+              )) ||
             (!mention.flags.full &&
               !focusPrompt &&
               Boolean(bundle.pr.headSha) &&

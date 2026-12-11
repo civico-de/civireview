@@ -188,10 +188,11 @@ counts against the budget and is given up after three attempts.
 
 To process a mention again without a new comment, run the poll once with
 `--retry owner/repo#commentId`; on GitHub Actions, dispatch *Watch CiviCRM Core PRs*
-with `retry` set and `dry_run` off. A given-up review or reply returns to the queue;
-a mention waiting for green CI gets its recorded CI triage once more, and a queued
-mention without one is simply tried again. Either way it has three new attempts. A review of the same head, or a CI assessment the bot already
-posted, is not repeated: those take `--full` or `@civireview retriage` in a comment.
+with `retry` set and `dry_run` off. A given-up or already reviewed mention returns to
+the queue and runs as with `--full`, so a posted review of the same head does not stop
+it; a mention waiting for green CI gets its recorded CI triage once more, and a queued
+mention without one is simply tried again. Either way it has three new attempts. A CI
+assessment the bot already posted is not repeated: that takes `@civireview retriage`.
 
 When the proof of fix or the base-test regression gets no test result from either side
 (no JUnit report and a non-zero exit on both, or a report without a single test case),

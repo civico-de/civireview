@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config/loader.ts';
-import { loadSeenState, runWatcherOnce, type WatcherOctokit } from '../src/github/watcher.ts';
+import {
+  loadSeenState,
+  runWatcherOnce,
+  saveSeenState,
+  type WatcherOctokit,
+} from '../src/github/watcher.ts';
 
 const tempDirs: string[] = [];
 
@@ -493,6 +498,90 @@ describe('github watcher auth, budget & dedup', () => {
     expect(checkRes.pending.map((m) => m.commentId)).toEqual([704]);
     // checkOnly must not mutate seen.json
     expect(loadSeenState(statePath).seenCommentKeys).toHaveLength(0);
+  });
+
+  test('an operator retry reruns a mention that already triggered a posted review', async () => {
+    const dir = makeTempDir();
+    const statePath = join(dir, 'seen.json');
+    const nowMs = Date.parse('2026-11-23T12:00:00Z');
+    const octokit = {
+      rest: {
+        search: {
+          async issuesAndPullRequests() {
+            return { data: { items: [{ number: 700 }] } };
+          },
+        },
+        issues: {
+          async listCommentsForRepo() {
+            return { data: [] };
+          },
+          async listComments() {
+            return {
+              data: [
+                {
+                  id: 703,
+                  user: { login: 'member' },
+                  author_association: 'MEMBER',
+                  created_at: '2026-11-23T11:55:00Z',
+                  body: '@civireview',
+                },
+              ],
+            };
+          },
+        },
+        pulls: {
+          async listReviewCommentsForRepo() {
+            return { data: [] };
+          },
+          async listReviewComments() {
+            return { data: [] };
+          },
+          async get() {
+            return { data: { head: { sha: 'deadbeef1234567890' } } };
+          },
+          async listReviews() {
+            return {
+              data: [
+                {
+                  id: 99,
+                  body: 'Review\n<!-- civireview:v1 head=deadbeef1234567890 base=1111111 trigger_comment=703 -->',
+                  submitted_at: '2026-11-23T11:58:00Z',
+                },
+              ],
+            };
+          },
+        },
+        activity: {
+          async listNotificationsForAuthenticatedUser() {
+            return { status: 200, data: [] };
+          },
+          async markThreadAsRead() {},
+        },
+      },
+    } as unknown as WatcherOctokit;
+    const check = () =>
+      runWatcherOnce({
+        mode: 'search',
+        repos: ['civicrm/civicrm-core'],
+        allowedOrgs: ['civicrm'],
+        maxCommentAgeMinutes: 60,
+        checkOnly: true,
+        statePath,
+        config: loadConfig(dir),
+        repoRoot: dir,
+        octokit,
+        now: () => nowMs,
+      });
+
+    expect((await check()).skippedDuplicate.map((m) => m.commentId)).toEqual([703]);
+    saveSeenState(
+      statePath,
+      { seenCommentKeys: [], retryKeys: ['civicrm/civicrm-core#703'] },
+      nowMs,
+    );
+    const retried = await check();
+    expect(retried.skippedDuplicate).toHaveLength(0);
+    expect(retried.pending.map((m) => [m.commentId, m.flags.full])).toEqual([[703, true]]);
   });
 
   test('waitForCi requires completed CI even for old mentions and explicit full reviews', async () => {

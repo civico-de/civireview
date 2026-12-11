@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`--retry` reruns an already reviewed mention**: a retried mention runs as with `--full`, so the review it already triggered, or one of the same head, no longer makes it a skipped duplicate.
 - **The review reads the PR merged into its base branch**: file reads, searches and A/B run on GitHub's merge of the PR (`refs/pull/N/merge`), so code that landed on the base branch after the PR branched off is visible. A conflicting PR, or one whose merge GitHub has not recomputed for the current head, is reviewed at its head, and *Not verified* says so. The details line names the base the PR was merged onto; diff and inline comments stay on the PR's own changes.
 - **The `deep` profile allows 600 s per stage instead of 360 s**: a specialist on a slower fallback model reached the limit before its 35-step cap, and the review timed out.
 - **CI triage reads the console of a job without a test report**: with Jenkins credentials, up to eight distinct error lines of that build's console (fatal errors, a lost database server, a full disk) go into the triage evidence instead of "see console". Retry decisions are unchanged: such a job still counts as incomplete evidence.
