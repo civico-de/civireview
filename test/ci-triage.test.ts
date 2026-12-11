@@ -103,9 +103,7 @@ test('rejects a flaky verdict with invented evidence or incomplete patch', async
     ['worker lost connection', patch.repeat(2000)],
   ]) {
     fixture('flaky', quote!);
-    expect((await triageCiFailure({ report, patch: input! })).classification).toBe(
-      'unknown',
-    );
+    expect((await triageCiFailure({ report, patch: input! })).classification).toBe('unknown');
   }
 });
 
@@ -122,9 +120,10 @@ test('no stage runs without a failed CI signal and a patch', async () => {
 test('partial and legacy CI reports cannot trigger a retry', async () => {
   for (const complete of [false, undefined]) {
     fixture('flaky', 'worker lost connection');
-    const result = await triageCiFailure(
-      { report: { ...report, failureEvidenceComplete: complete }, patch }
-    );
+    const result = await triageCiFailure({
+      report: { ...report, failureEvidenceComplete: complete },
+      patch,
+    });
     expect(result.classification).toBe('unknown');
   }
 });
@@ -138,15 +137,13 @@ test('only an added line in the same file directly establishes style relevance',
     ['other.js', 17, 'unknown'],
   ] as const) {
     fixture('unknown', '');
-    const result = await triageCiFailure(
-      {
-        report: {
-          ...report,
-          styleDiagnostics: [{ file, line, message: 'Expected an identifier. (E030)' }],
-        },
-        patch: diff,
-      }
-    );
+    const result = await triageCiFailure({
+      report: {
+        ...report,
+        styleDiagnostics: [{ file, line, message: 'Expected an identifier. (E030)' }],
+      },
+      patch: diff,
+    });
     expect(result.classification).toBe(expected);
     expect(calls.length).toBe(expected === 'relevant' ? 0 : 1);
     if (expected === 'relevant') expect(result.reason).toContain('JSHint E030');

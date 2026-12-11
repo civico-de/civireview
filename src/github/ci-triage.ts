@@ -17,9 +17,13 @@ Use flaky only if positive evidence explains every failure as intermittent, such
 Use unknown for missing evidence or an ambiguous association. If any failure is relevant, prefer relevant over flaky.
 Give one short, tentative English sentence suitable for a PR author, naming the test or check. Use plain text. For relevant or flaky, copy a short identifying quote verbatim from the failure evidence into evidenceQuote.`;
 
-export async function triageCiFailure(
-  { report, patch }: { report: CiStatusReport; patch: string },
-): Promise<{
+export async function triageCiFailure({
+  report,
+  patch,
+}: {
+  report: CiStatusReport;
+  patch: string;
+}): Promise<{
   classification: 'relevant' | 'flaky' | 'unknown';
   reason: string;
   estimatedUsd?: number;
