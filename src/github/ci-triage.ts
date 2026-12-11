@@ -1,11 +1,8 @@
 import { parseUnifiedDiff } from '../evidence/diff-filter.ts';
-import { anthropic } from '@ai-sdk/anthropic';
-import { generateText, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { PRESETS } from '../config/schema.ts';
 import type { CiStatusReport } from '../evidence/types.ts';
-import { estimateStageCostUsd } from '../runners/pricing.ts';
-import { parseModelSpec } from '../runners/types.ts';
+import { runStage } from '../runners/registry.ts';
 
 const verdict = z.object({
   classification: z.enum(['relevant', 'flaky', 'unknown']),
@@ -22,7 +19,6 @@ Give one short, tentative English sentence suitable for a PR author, naming the 
 
 export async function triageCiFailure(
   { report, patch }: { report: CiStatusReport; patch: string },
-  model?: LanguageModel,
 ): Promise<{
   classification: 'relevant' | 'flaky' | 'unknown';
   reason: string;
@@ -66,26 +62,22 @@ export async function triageCiFailure(
   ].join('\n');
   if (!evidence.trim()) return unknown;
 
-  const spec = parseModelSpec(PRESETS.sonnet.triage);
   const failureEvidence = evidence.slice(0, 10000);
   const patchExcerpt = patch.slice(0, 18000);
   const truncated = failureEvidence !== evidence || patchExcerpt !== patch;
-  const { output, usage } = await generateText({
-    model: model ?? anthropic(spec.modelId),
-    instructions: instruction,
-    prompt: JSON.stringify({ failureEvidence, patch: patchExcerpt, truncated }),
-    output: Output.object({ schema: verdict, name: 'ci_triage' }),
+  const { output, usage } = await runStage({
+    stage: 'ci-triage',
+    model: PRESETS.sonnet.triage,
+    cwd: process.cwd(),
+    noTools: true,
+    systemPrompt: instruction,
+    userPrompt: JSON.stringify({ failureEvidence, patch: patchExcerpt, truncated }),
+    schema: verdict,
+    schemaName: 'ci_triage',
     maxOutputTokens: 450,
-    maxRetries: 0,
-    timeout: 45000,
+    timeoutMs: 45000,
   });
-  const estimatedUsd = estimateStageCostUsd(spec.raw, {
-    inputTokens: usage.inputTokenDetails.noCacheTokens ?? usage.inputTokens ?? 0,
-    cachedInputTokens: usage.inputTokenDetails.cacheReadTokens,
-    cacheWriteInputTokens: usage.inputTokenDetails.cacheWriteTokens,
-    outputTokens: usage.outputTokens ?? 0,
-    totalTokens: usage.totalTokens ?? 0,
-  });
+  const estimatedUsd = usage?.estimatedUsd;
   if (
     !output.reason.trim() ||
     output.reason.length > 420 ||

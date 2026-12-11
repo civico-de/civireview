@@ -142,6 +142,8 @@ export interface StageRequest<T> {
   liveStacks?: LiveStacks;
   extraMcpServers?: ExtraMcpServerConfig[];
   maxSteps?: number;
+  /** Offer the model no tools at all, not even the repository reader. */
+  noTools?: boolean;
   maxOutputTokens?: number;
   effort?: EffortLevel;
   timeoutMs?: number;

@@ -227,7 +227,7 @@ export class AiSdkRunner implements StageRunner {
     }
     const model = resolveLanguageModel(parsed, apiKey);
 
-    const repoTools = createRepoTools(req.cwd);
+    const repoTools = req.noTools ? {} : createRepoTools(req.cwd);
     const mcpHandle = req.mcpScope
       ? await connectMcpClient(req.mcpScope)
       : { client: null, tools: {} as ToolSet, close: async () => {} };
