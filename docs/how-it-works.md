@@ -34,6 +34,11 @@ writes it to `evidence.json`. Nothing in this layer is an opinion.
   (candidates only; the review stage decides whether they are related).
 - Commit statuses. For civicrm-core the Jenkins result is read down to the names of the
   failed tests.
+- GitHub's merge of the PR into its base branch (`refs/pull/N/merge`). The review reads
+  the code as it will be after merging, including base-branch changes newer than the PR's
+  own base, and A/B runs on that merge (2.4). For a PR with conflicts, or a merge GitHub
+  has not recomputed for the current head, the review reads the head and *Not verified*
+  says why. The diff, the findings and the inline comments stay on the PR's own changes.
 
 The diff is filtered before anything else looks at it: generated and vendored files are
 dropped and listed as noise, `review.paths` globs are applied, and a diff larger than
@@ -76,13 +81,11 @@ Each side also gets its own `composer.json`, `composer.lock` and `tools/scripts/
 when they differ from the image's, and the image runs `composer install` for them on boot. An image built
 before that boot step keeps its own `vendor/`; the review names the difference. A side
 without one of the two files (core has always shipped both) sees the image's copy.
-A base whose `composer.json` or `composer.lock` differs from the image's may not install
-there at all (an old lock pins plugins today's Composer rejects). For such a PR, A/B runs on
-GitHub's merge of the PR into its base branch instead: A on the merge's first parent, B on
-the merge, and the proof row names that base. Without a merge of the current head (a PR
-with conflicts, or a merge GitHub has not recomputed yet), A/B stays on the old base and
-*Not verified* says why. The diff, the findings and the inline comments stay on the PR's
-own base and head.
+With GitHub's merge of the PR (2.1), `A` is the merge's first parent, the base branch as
+GitHub last merged it, and `B` the merge; the proof row names that base. Without one, `A`
+is the PR's own base and `B` its head. A base whose `composer.json` or `composer.lock`
+differs from the image's may not install there at all (an old lock pins plugins today's
+Composer rejects); *Not verified* then names that base.
 
 Every check below runs the same command on A and on B and compares the outcome.
 

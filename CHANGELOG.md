@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The review reads the PR merged into its base branch**: file reads, searches and A/B run on GitHub's merge of the PR (`refs/pull/N/merge`), so code that landed on the base branch after the PR branched off is visible. A conflicting PR, or one whose merge GitHub has not recomputed for the current head, is reviewed at its head, and *Not verified* says so. The details line names the base the PR was merged onto; diff and inline comments stay on the PR's own changes.
 - **The `deep` profile allows 600 s per stage instead of 360 s**: a specialist on a slower fallback model reached the limit before its 35-step cap, and the review timed out.
 - **CI triage reads the console of a job without a test report**: with Jenkins credentials, up to eight distinct error lines of that build's console (fatal errors, a lost database server, a full disk) go into the triage evidence instead of "see console". Retry decisions are unchanged: such a job still counts as incomplete evidence.
 - **Anthropic stages get their schema in the prompt, not as an output format**: the output format is part of the prompt-cache key, so triage, specialists and verifier each wrote the shared PR evidence again. The JSON Schema is now appended to the user prompt and the reply is checked locally; a reply that misses the schema is asked for once more, that time with the native output format, before the stage fails. Stages on the same model then read the prefix the first one cached.

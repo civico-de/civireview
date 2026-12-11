@@ -1,6 +1,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ResolvedCiviReviewConfig } from '../config/schema.ts';
+import { defaultExec } from './ab/exec.ts';
+import { fetchPrMerge } from './ab/merge-ref.ts';
 import { runCiviKitchenAb, type ExecFn, type LiveBrowser } from './civikitchen-ab.ts';
 import { filterAndTruncateDiff } from './diff-filter.ts';
 import { fetchGitHubPrContext } from './github.ts';
@@ -139,6 +141,22 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
     };
   }
 
+  const mergeNotes: string[] = [];
+  if (options.owner && options.repo && options.prNumber !== undefined) {
+    const merged = await fetchPrMerge({
+      repoRoot,
+      prNumber: pr.prNumber,
+      baseSha: pr.baseSha,
+      headSha: pr.headSha,
+      execFn: options.execFn ?? defaultExec,
+    });
+    if ('error' in merged) {
+      mergeNotes.push(
+        `Reviewed the PR head, not its merge into ${pr.baseBranch}: ${merged.error}.`,
+      );
+    } else pr = { ...pr, reviewedMerge: merged };
+  }
+
   const repoInfo = detectRepoInfo(repoRoot, pr.baseBranch);
   const filtered = filterAndTruncateDiff(
     rawDiffText,
@@ -160,6 +178,7 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
       repoInfo,
       baseSha: pr.baseSha,
       headSha: pr.headSha,
+      ...(pr.reviewedMerge ? { merge: pr.reviewedMerge } : {}),
       prNumber: pr.prNumber > 0 ? pr.prNumber : undefined,
       baseBranch: pr.baseBranch,
       diffFiles: abFiles,
@@ -203,6 +222,7 @@ export async function collectEvidence(options: CollectEvidenceOptions): Promise<
 
   const notVerified = Array.from(
     new Set([
+      ...mergeNotes,
       ...abReport.notVerified,
       ...(filtered.truncated ? [`Diff truncated at ${config.review.maxDiffBytes} bytes.`] : []),
     ]),

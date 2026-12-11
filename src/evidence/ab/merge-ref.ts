@@ -1,20 +1,18 @@
 import type { ExecFn } from './parsers.ts';
 
 /**
- * Moves worktrees A and B onto GitHub's test merge of the PR (`refs/pull/N/merge`):
- * A on its first parent, the base branch as GitHub last merged it, B on the merge.
- * Returns an error text when GitHub has no merge, e.g. for a PR with conflicts.
+ * Fetches GitHub's test merge of the PR (`refs/pull/N/merge`): the head merged onto the
+ * base branch as GitHub last saw it. Returns an error text when GitHub has no merge,
+ * e.g. for a PR with conflicts, or when the merge is of another head.
  */
-export async function checkoutPrMerge(params: {
+export async function fetchPrMerge(params: {
   repoRoot: string;
   prNumber: number;
   baseSha: string;
   headSha: string;
-  worktreeA: string;
-  worktreeB: string;
   execFn: ExecFn;
 }): Promise<{ base: string; merge: string } | { error: string }> {
-  const { repoRoot, prNumber, baseSha, headSha, worktreeA, worktreeB, execFn } = params;
+  const { repoRoot, prNumber, baseSha, headSha, execFn } = params;
   const ref = `refs/civireview/pull-${prNumber}-merge`;
   const fetched = await execFn(
     ['git', '-C', repoRoot, 'fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/merge:${ref}`],
@@ -43,26 +41,6 @@ export async function checkoutPrMerge(params: {
     return {
       error: `GitHub's merge is onto ${base.slice(0, 10)}, which lacks the base ${baseSha.slice(0, 10)}`,
     };
-  }
-  const checkout = (dir: string, sha: string) =>
-    execFn(['git', '-C', dir, 'checkout', '--quiet', '--detach', sha], { timeoutMs: 120_000 });
-  for (const [dir, sha] of [
-    [worktreeA, base],
-    [worktreeB, merge],
-  ] as const) {
-    const res = await checkout(dir, sha);
-    if (res.exitCode === 0) continue;
-    // Both worktrees go back to the PR's base and head, or the run stops.
-    for (const [d, original] of [
-      [worktreeA, baseSha],
-      [worktreeB, headSha],
-    ] as const) {
-      const back = await checkout(d, original);
-      if (back.exitCode !== 0) {
-        throw new Error(`Could not restore ${d} to ${original}: ${back.stderr.trim()}`);
-      }
-    }
-    return { error: `checkout of ${sha} failed: ${res.stderr.trim()}` };
   }
   return { base, merge };
 }

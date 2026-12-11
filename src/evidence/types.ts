@@ -292,6 +292,8 @@ export const PrMetadataSchema = z.object({
   headBranch: z.string(),
   baseSha: z.string(),
   headSha: z.string(),
+  /** GitHub's test merge of the head into the base branch, which the review reads. */
+  reviewedMerge: z.object({ base: z.string(), merge: z.string() }).optional(),
   lastReviewedHeadSha: z.string().optional(),
   labels: z.array(z.string()),
   draft: z.boolean(),

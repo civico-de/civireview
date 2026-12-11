@@ -51,7 +51,6 @@ import {
   type KeptCmsSite,
 } from './ab/cms-demo.ts';
 
-import { checkoutPrMerge } from './ab/merge-ref.ts';
 import { runStandaloneBrowserAb, runStaticAndLifecycleChecks } from './ab/static-browser.ts';
 import { computeSurfaceDiff, mergeLiveSurfaceDiff } from './ab/surface-diff.ts';
 import {
@@ -136,6 +135,8 @@ export interface RunCiviKitchenAbOptions {
   repoInfo: RepoInfo;
   baseSha: string;
   headSha: string;
+  /** GitHub's test merge of the PR; when set, A runs on its base and B on the merge. */
+  merge?: { base: string; merge: string };
   prNumber?: number;
   baseBranch?: string;
   diffFiles: DiffFile[];
@@ -202,7 +203,9 @@ export async function runCiviKitchenAb(
   options: RunCiviKitchenAbOptions,
 ): Promise<CiviKitchenAbOutcome> {
   const execFn = options.execFn ?? defaultExec;
-  const { repoRoot, repoInfo, baseSha, headSha, diffFiles, abConfig } = options;
+  const { repoRoot, repoInfo, diffFiles, abConfig } = options;
+  const baseSha = options.merge?.base ?? options.baseSha;
+  const headSha = options.merge?.merge ?? options.headSha;
 
   const checksConfig = options.checksConfig ?? ChecksConfigSchema.parse({});
   const browserConfig = options.browserConfig ?? BrowserConfigSchema.parse({});
@@ -312,7 +315,7 @@ export async function runCiviKitchenAb(
   const browserCk = browserImage?.exitCode === 0 ? ck.command : undefined;
   const wantSurface = isCheckEnabled(effectiveCfg, 'surface');
 
-  let testedMerge: { base: string; merge: string } | undefined;
+  const testedMerge = options.merge;
   let worktreesCreated = false;
   let completed = false;
 
@@ -594,38 +597,17 @@ export async function runCiviKitchenAb(
     let mountsBOnly: string[] = [];
 
     if (repoInfo.kind === 'civicrm-core') {
-      let drift = await collectBaseDriftSinceImage({
+      const drift = await collectBaseDriftSinceImage({
         repoRoot,
         baseSha,
         imageTag: imageA,
         execFn,
       });
       // A base whose composer files differ from the image's may not install there at all.
-      if ((drift.files ?? []).some(isCoreComposerFile)) {
-        const merged = options.prNumber
-          ? await checkoutPrMerge({
-              repoRoot,
-              prNumber: options.prNumber,
-              baseSha,
-              headSha,
-              worktreeA,
-              worktreeB,
-              execFn,
-            })
-          : { error: 'there is no PR whose merge could be tested' };
-        if ('error' in merged) {
-          notVerified.push(
-            `The base ${baseSha.slice(0, 10)} has other composer dependencies than ${imageA} and A/B runs on it; ${merged.error}.`,
-          );
-        } else {
-          testedMerge = merged;
-          drift = await collectBaseDriftSinceImage({
-            repoRoot,
-            baseSha: merged.base,
-            imageTag: imageA,
-            execFn,
-          });
-        }
+      if (!testedMerge && (drift.files ?? []).some(isCoreComposerFile)) {
+        notVerified.push(
+          `The base ${baseSha.slice(0, 10)} has other composer dependencies than ${imageA} and A/B runs on it.`,
+        );
       }
       if (!drift.files) {
         notVerified.push(

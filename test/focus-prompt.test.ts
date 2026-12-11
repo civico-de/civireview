@@ -17,6 +17,15 @@ afterEach(() => {
 });
 
 describe('reviewer focus prompt', () => {
+  test('tells the model the checkout is the PR merged into its base branch', () => {
+    const bundle = makeBundle();
+    expect(buildSharedEvidencePrefix(bundle, SAMPLE_PATCH, true)).toContain('exact PR head code');
+    bundle.pr.reviewedMerge = { base: 'c'.repeat(40), merge: 'e'.repeat(40) };
+    const prefix = buildSharedEvidencePrefix(bundle, SAMPLE_PATCH, true);
+    expect(prefix).toContain(`the PR merged into ${bundle.pr.baseBranch} at ${'c'.repeat(40)}`);
+    expect(prefix).not.toContain('exact PR head code');
+  });
+
   test('wraps focusPrompt in untrusted_pr_data, escapes closing tags, and caps length', () => {
     const bundle = makeBundle();
 

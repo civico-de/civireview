@@ -47,6 +47,14 @@ const MAX_FOCUS_PROMPT_CHARS = 2_000;
 /**
  * Builds the cacheable shared evidence prefix passed across triage and specialists.
  */
+function checkoutNote(bundle: EvidenceBundle, atCheckout: boolean): string {
+  const merge = bundle.pr.reviewedMerge;
+  if (!atCheckout) return '';
+  if (!merge)
+    return ' (checked out in current working directory — Read/Grep/Glob inspect exact PR head code)';
+  return `\n- Checked out in current working directory: the PR merged into ${bundle.pr.baseBranch} at ${merge.base} (merge ${merge.merge}). Read/Grep/Glob see the code as it is after merging, including ${bundle.pr.baseBranch} changes newer than the PR's base. The diff in this prompt still shows only the PR's own changes.`;
+}
+
 export function buildSharedEvidencePrefix(
   bundle: EvidenceBundle,
   filteredPatch: string,
@@ -64,7 +72,7 @@ export function buildSharedEvidencePrefix(
 - Repo: ${bundle.pr.repo} (${bundle.repoInfo.kind}, profile=${reviewProfile(bundle.repoInfo)}, private=${bundle.pr.isPrivateRepo})
 - PR: #${bundle.pr.prNumber} (${bundle.pr.baseBranch} <- ${bundle.pr.headBranch})
 - Base SHA: ${bundle.pr.baseSha}
-- Head SHA: ${bundle.pr.headSha}${atHeadCheckout ? ' (checked out in current working directory — Read/Grep/Glob inspect exact PR head code)' : ''}
+- Head SHA: ${bundle.pr.headSha}${checkoutNote(bundle, atHeadCheckout)}
 - Recommended CiviKitchen image: ${bundle.repoInfo.recommendedImage}
 - Extension: ${bundle.repoInfo.extensionKey ?? 'N/A'} (floor: ${bundle.repoInfo.civicrmFloor ?? 'N/A'})
 - Bundled core extensions touched: ${bundle.repoInfo.bundledExtensions?.join(', ') ?? 'none'}

@@ -266,7 +266,10 @@ export async function runReviewPipeline(options: RunReviewPipelineOptions): Prom
     config,
   });
 
-  const headWorktree = await materializeHeadWorktree(cwd, bundle.pr.headSha);
+  const headWorktree = await materializeHeadWorktree(
+    cwd,
+    bundle.pr.reviewedMerge?.merge ?? bundle.pr.headSha,
+  );
   const effectiveCwd = headWorktree.effectiveCwd;
   const sharedPrefix = buildSharedEvidencePrefix(
     bundle,

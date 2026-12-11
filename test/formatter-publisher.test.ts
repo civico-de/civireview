@@ -540,6 +540,16 @@ describe('verdict in the header, the lists and the reaction', () => {
     expect(kindLine(makeSampleReview())).toContain('**Kind:** `core-bugfix` · **Commits:**');
   });
 
+  test('names the base the PR was merged onto when the review read the merge', () => {
+    const bundle = makeSampleBundle();
+    bundle.pr.reviewedMerge = { base: 'c'.repeat(40), merge: 'e'.repeat(40) };
+    const line = formatReviewMarkdown(makeSampleReview(), bundle).summaryBody.match(
+      /\*\*Kind:\*\*[^\n]*/,
+    )![0];
+    expect(line).toContain(`· **Merged onto:** \`${bundle.pr.baseBranch}@ccccccc\``);
+    expect(kindLine(makeSampleReview())).not.toContain('Merged onto');
+  });
+
   test('nothing found without a runtime result names the checks that gave none', () => {
     const review: FinalReview = {
       ...makeSampleReview(),

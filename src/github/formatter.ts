@@ -498,10 +498,14 @@ export function formatReviewMarkdown(
     sections.push(outside);
   }
 
+  const reviewedMerge = bundle.pr.reviewedMerge;
+  const mergedOnto = reviewedMerge
+    ? ` · **Merged onto:** \`${bundle.pr.baseBranch}@${reviewedMerge.base.slice(0, 7)}\``
+    : '';
   const verification: string[] = [
     `**Score (${computedScore.score}/5):** ${computedScore.rationale}`,
     '',
-    `**PR:** \`${review.repo}#${review.prNumber}\` · **Profile:** \`${reviewProfile(bundle.repoInfo)}\` · **Kind:** \`${review.prKind}\`${review.intent ? ` · **Intent:** \`${review.intent}\`` : ''} · **Commits:** \`${review.baseSha.slice(0, 7)}\` → \`${review.headSha.slice(0, 7)}\`${imagesMeta}`,
+    `**PR:** \`${review.repo}#${review.prNumber}\` · **Profile:** \`${reviewProfile(bundle.repoInfo)}\` · **Kind:** \`${review.prKind}\`${review.intent ? ` · **Intent:** \`${review.intent}\`` : ''} · **Commits:** \`${review.baseSha.slice(0, 7)}\` → \`${review.headSha.slice(0, 7)}\`${mergedOnto}${imagesMeta}`,
   ];
   if (review.verificationMatrix.length > 0) {
     const matrixRows = review.verificationMatrix
