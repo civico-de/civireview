@@ -302,7 +302,8 @@ export const REVIEW_DEPTH_PROFILES: Record<
     maxSteps: 35,
     triageMaxSteps: 10,
     maxFollowUpRounds: 2,
-    stageTimeoutMs: 360_000,
+    // The 35-step cap bounds a stage; slower fallback models need the room to reach it.
+    stageTimeoutMs: 600_000,
     maxOutputTokens: 16_384,
   },
 };
@@ -317,7 +318,7 @@ export const ReviewSettingsSchema = z
     triageMaxSteps: z.number().int().positive().default(10),
     maxOutputTokens: z.number().int().positive().default(16_384),
     maxFollowUpRounds: z.number().int().min(0).max(2).default(2),
-    stageTimeoutMs: z.number().int().positive().default(360_000),
+    stageTimeoutMs: z.number().int().positive().default(600_000),
     maxBudgetUsd: z.number().positive().optional(),
     effort: EffortModeSchema.default('auto'),
     stageEffort: StageEffortOverridesSchema.optional(),

@@ -40,7 +40,7 @@ describe('config schema and loader', () => {
     expect(cfg.review.triageMaxSteps).toBe(10);
     expect(cfg.review.maxOutputTokens).toBe(16_384);
     expect(cfg.review.maxFollowUpRounds).toBe(2);
-    expect(cfg.review.stageTimeoutMs).toBe(360_000);
+    expect(cfg.review.stageTimeoutMs).toBe(600_000);
     expect(cfg.review.autoPost).toBe(true);
     expect(cfg.review.reviewEvent).toBe('COMMENT');
 
