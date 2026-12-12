@@ -1,3 +1,6 @@
+import { probeCommand } from '../evidence/ab/probe-command.ts';
+import { replayScript } from '../evidence/ab/replay.ts';
+import { shellQuote } from '../evidence/ab/test-targets.ts';
 import { browserMediaLink } from './browser-media-link.ts';
 import { isConfirmedFinding, standaloneRan, unverifiedRuntimeChecks } from '../engine/findings.ts';
 import { mapFindingsToDiff, type MappedInlineFinding } from '../engine/line-mapper.ts';
@@ -213,7 +216,10 @@ function escapeTableCell(text: string): string {
   return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 }
 
-export function formatInlineCommentBody(mapped: MappedInlineFinding): string {
+export function formatInlineCommentBody(
+  mapped: MappedInlineFinding,
+  bundle?: EvidenceBundle,
+): string {
   const f = mapped.finding;
   const badge = `[${f.reassessedSeverity.toUpperCase()} | ${f.verdict}]`;
   const lines: string[] = [`**${badge} ${f.title}**`, '', f.issue];
@@ -227,20 +233,56 @@ export function formatInlineCommentBody(mapped: MappedInlineFinding): string {
     '',
     `<details>\n<summary>Evidence (${f.confidence}%, \`${f.lens}\`${mapped.snapped ? ', line snapped to hunk' : ''})</summary>`,
     '',
-    ...findingEvidence(f),
+    ...findingEvidence(f, bundle),
     '</details>',
   );
   return lines.join('\n');
 }
 
+function replayBlock(label: string, script: string, browser = false) {
+  return details(
+    label + ' with CiviKitchen',
+    [
+      'Inspect before running. Use a disposable clone containing both commits with Docker and `ck` on PATH' +
+        (browser ? ' and `jq`' : '') +
+        '. Compare A and B even if the command exits successfully. Image tags can change.',
+      '',
+      ...fencedBlock(script, 'sh'),
+    ].join('\n'),
+  );
+}
+
 /** Failure scenario, evidence, proof and references of a finding, as Markdown lines. */
-function findingEvidence(f: VerifiedFinding): string[] {
+function findingEvidence(f: VerifiedFinding, bundle?: EvidenceBundle): string[] {
   const lines = [
     `**Failure scenario:** ${f.failureScenario}`,
     '',
     `**Verification evidence:** ${f.verificationEvidence}`,
   ];
-  if (f.liveProofCommand) {
+  const setup = bundle?.abReport.standaloneReplay;
+  let script;
+  if (bundle && setup && f.verdict === 'PROVEN' && f.liveProofMode && f.liveProofCommand) {
+    const browser = f.liveProofMode === 'browser';
+    const command = browser
+      ? setup.command
+      : probeCommand(
+          ['sh', '-c', f.liveProofCommand],
+          f.liveProofTimeoutSeconds,
+          setup.command.map(shellQuote).join(' ') + ' || exit $?\n',
+        );
+    script = replayScript(
+      bundle,
+      [bundle.abReport.imageA, bundle.abReport.imageB],
+      setup.mounts,
+      [],
+      command,
+      browser ? f.liveProofCommand : undefined,
+      f.liveProofTimeoutSeconds,
+    );
+  }
+  if (script) {
+    lines.push('', replayBlock('Reproduce this finding', script, f.liveProofMode === 'browser'));
+  } else if (f.liveProofCommand) {
     lines.push('', `**Proof command:** ${inlineCode(f.liveProofCommand)}`);
   }
   if (f.liveProofOutput) {
@@ -253,7 +295,7 @@ function findingEvidence(f: VerifiedFinding): string[] {
   return lines;
 }
 
-function formatSummaryFinding(f: VerifiedFinding): string {
+function formatSummaryFinding(f: VerifiedFinding, bundle?: EvidenceBundle): string {
   const badge = `[${f.reassessedSeverity.toUpperCase()} | ${f.verdict}]`;
   const parts: string[] = [
     `#### ${badge} ${f.title} (\`${lineRefOf(f)}\`, ${f.side})`,
@@ -264,7 +306,7 @@ function formatSummaryFinding(f: VerifiedFinding): string {
   if (f.suggestedFix.trim()) {
     parts.push('', `**Suggested fix:** ${f.suggestedFix}`);
   }
-  parts.push('', ...findingEvidence(f));
+  parts.push('', ...findingEvidence(f, bundle));
   return parts.join('\n').trimEnd();
 }
 
@@ -272,7 +314,7 @@ function formatSummaryFinding(f: VerifiedFinding): string {
  * The version of the review's layout. Raise it when the rendering changes, so reviews
  * rendered before can be told apart and rendered again from their saved data.
  */
-export const REVIEW_FORMAT = 5;
+export const REVIEW_FORMAT = 6;
 
 /**
  * Formats a verified `FinalReview` and `EvidenceBundle` into a GitHub PR summary body
@@ -422,7 +464,9 @@ export function formatReviewMarkdown(
     line: m.line,
     ...(m.startLine !== undefined ? { start_line: m.startLine, start_side: m.side } : {}),
     side: m.side,
-    body: truncateForGitHub(sanitizeGitHubMentions(formatInlineCommentBody(m), mentionUsers)),
+    body: truncateForGitHub(
+      sanitizeGitHubMentions(formatInlineCommentBody(m, bundle), mentionUsers),
+    ),
   }));
 
   const sections: string[] = [];
@@ -489,11 +533,14 @@ export function formatReviewMarkdown(
   const mediaLink = bundle.pr.isPrivateRepo === false && browserMediaLink(options.browserMediaUrl);
   if (mediaLink) sections.push(mediaLink);
   const keep = new Set<string>();
-  if (allSummaryFindings.length > 0) {
-    const outside = details(
+  const outsideIndex = sections.length;
+  const outsideSection = (context?: EvidenceBundle) =>
+    details(
       `Findings outside the diff (${allSummaryFindings.length})`,
-      allSummaryFindings.map(formatSummaryFinding).join('\n\n'),
+      allSummaryFindings.map((f) => formatSummaryFinding(f, context)).join('\n\n'),
     );
+  if (allSummaryFindings.length > 0) {
+    const outside = outsideSection(bundle);
     keep.add(outside);
     sections.push(outside);
   }
@@ -515,6 +562,13 @@ export function formatReviewMarkdown(
       )
       .join('\n');
     verification.push('', `| Check | Status | Detail |\n| --- | --- | --- |\n${matrixRows}`);
+  }
+  const reruns: string[] = [];
+  for (const check of bundle.abReport.checks) {
+    if (!check.replay || check.status === 'SKIPPED') continue;
+    const { mounts, flags, command } = check.replay;
+    const script = replayScript(bundle, [check.imageA, check.imageB], mounts, flags, command);
+    if (script) reruns.push(replayBlock('Rerun ' + check.name.replace(/[^a-z0-9-]/gi, ''), script));
   }
   if (review.notVerified.length > 0) {
     verification.push(
@@ -567,6 +621,17 @@ export function formatReviewMarkdown(
     formatBrowserDetail('Render regressions', bd.render_regressions);
     if (bd.error) {
       browserLines.push(`- **Error:** ${bd.error}`);
+    }
+    const probe = bundle.abReport.standaloneReplay;
+    if (probe && (probe.flags.includes('--page') || probe.flags.includes('--anon-page'))) {
+      const script = replayScript(
+        bundle,
+        [bundle.abReport.imageA, bundle.abReport.imageB],
+        probe.mounts,
+        probe.flags,
+        probe.command,
+      );
+      if (script) reruns.push(replayBlock('Rerun browser checks', script));
     }
     verification.push('', `**Standalone browser A/B**\n${browserLines.join('\n')}`);
   }
@@ -734,6 +799,18 @@ export function formatReviewMarkdown(
       `<!-- civireview:v1 head_sha=${review.headSha} base_sha=${review.baseSha} preset=${preset} score=${computedScore.score}/5 format=${REVIEW_FORMAT}${triggerAttr} -->`,
   );
 
+  if (allSummaryFindings.length && sections.join('\n\n').length > MAX_GITHUB_BODY_CHARS) {
+    const compact = outsideSection();
+    sections[outsideIndex] = compact;
+    keep.add(compact);
+  }
+  // Keep the verification matrix and findings intact before adding runnable examples.
+  let room = MAX_GITHUB_BODY_CHARS - sections.join('\n\n').length;
+  for (const rerun of reruns) {
+    if (rerun.length + 2 > room) continue;
+    sections.splice(sections.length - 1, 0, rerun);
+    room -= rerun.length + 2;
+  }
   return {
     summaryBody: sanitizeGitHubMentions(
       fitSectionsToLimit(sections, MAX_GITHUB_BODY_CHARS, keep).join('\n\n'),

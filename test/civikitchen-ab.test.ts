@@ -461,6 +461,9 @@ diff --git a/CRM/MyExt/Upgrader.php b/CRM/MyExt/Upgrader.php
       expect(browserCall).toContain('--expose');
       expect(browserCall).toContain('--keep');
 
+      expect(outcome.abReport.standaloneReplay?.flags).toEqual(
+        browserCall!.slice(browserCall!.indexOf('--page'), browserCall!.indexOf('--expose')),
+      );
       const bd = outcome.abReport.browserDiff!;
       expect(bd.new_console_errors).toEqual(['TypeError: undefined is not a function']);
       expect(bd.screenshots).toHaveLength(1);

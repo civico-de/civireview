@@ -1,3 +1,4 @@
+import { DEFAULT_EXEC_TIMEOUT_S, probeCommand } from '../evidence/ab/probe-command.ts';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -28,7 +29,6 @@ export interface CreateLiveProbeToolOptions {
   mediaDir?: string;
 }
 
-const DEFAULT_EXEC_TIMEOUT_S = 60;
 const MAX_OUTPUT_CHARS = 6000;
 const MAX_STEPS_CHARS = 20_000;
 // Around the steps' own time limit: `ck steps` ends its browser 30 s after it and may take
@@ -41,10 +41,6 @@ const DEFAULT_STEPS_DIR = join(homedir(), '.cache', 'civireview', 'steps');
 // Output beyond this per stream kills the local exec; the in-container timeout still bounds
 // the command itself. The A/B comparison covers what was read.
 const MAX_CAPTURE_BYTES = 1_000_000;
-// $1 is the limit, the rest the argv; arguments stay positional and are never parsed by sh.
-const IN_CONTAINER_TIMEOUT =
-  't=$1; shift; if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 "$t" "$@"; fi; exec "$@"';
-
 /** Reads at most `limit` bytes and reports whether the stream had more. */
 async function readCapped(
   stream: ReadableStream<Uint8Array>,
@@ -249,12 +245,7 @@ export function createLiveProbeTool(options: CreateLiveProbeToolOptions): ToolSe
         '/var/www/html',
         serviceName,
         // Killing `docker compose exec` leaves the container process running; bound it inside.
-        'sh',
-        '-c',
-        IN_CONTAINER_TIMEOUT,
-        'live-probe',
-        String(timeoutSeconds),
-        ...argv,
+        ...probeCommand(argv, timeoutSeconds),
       ],
       { timeoutMs: (timeoutSeconds + 15) * 1000 },
     );

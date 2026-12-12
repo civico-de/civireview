@@ -115,9 +115,16 @@ export const BasePassingTestSchema = z.object({
 });
 export type BasePassingTest = z.infer<typeof BasePassingTestSchema>;
 
+const ReplaySchema = z.object({
+  mounts: z.array(z.string()),
+  flags: z.array(z.string()),
+  command: z.array(z.string()),
+});
+
 export const AbCheckResultSchema = z.object({
   name: z.string(),
   command: z.string(),
+  replay: ReplaySchema.optional(),
   imageA: z.string(),
   imageB: z.string(),
   status: z.enum(['PASS', 'FAIL', 'ERROR', 'SKIPPED']),
@@ -219,6 +226,7 @@ export const AbRunReportSchema = z.object({
   imageA: z.string(),
   imageB: z.string(),
   checks: z.array(AbCheckResultSchema),
+  standaloneReplay: ReplaySchema.optional(),
   surfaceDiff: SurfaceDiffReportSchema,
   browserDiff: BrowserDiffReportSchema.optional(),
   /** Why the browser A/B did not run although nothing was wrong, for a reader of the review. */

@@ -405,6 +405,8 @@ function browserCaptureName(route: string, mode: string, idx: number) {
 }
 
 export interface StandaloneBrowserResult {
+  setupCommand?: string[];
+  probeFlags?: string[];
   surfaceDiff: SurfaceDiffReport;
   browserDiff?: BrowserDiffReport;
   /** Set when both sides would serve the same site, so no browser run was started. */
@@ -477,6 +479,11 @@ export async function runStandaloneBrowserAb(
   const browserAbName = buildCkAbName(ctx.workDir, 'browser-ab');
   const smokeOnly = routes.usedFallback || routes.contextOnly;
   let recordVideo = Boolean(ctx.mediaDir && hasRoutes && !smokeOnly);
+  const probeFlags = [
+    ...routes.pages.flatMap((p) => ['--page', p]),
+    ...routes.anonymousPages.flatMap((p) => ['--anon-page', p]),
+    ...(!a11yEnabled ? ['--no-a11y'] : []),
+  ];
   const buildBrowserArgs = (withName: boolean): string[] => [
     ...ctx.ckCommand,
     'ab',
@@ -489,9 +496,7 @@ export async function runStandaloneBrowserAb(
     '--json',
     jsonReportPath,
     ...(ctx.wantSurface ? ['--surface'] : []),
-    ...routes.pages.flatMap((p) => ['--page', p]),
-    ...routes.anonymousPages.flatMap((p) => ['--anon-page', p]),
-    ...(!a11yEnabled ? ['--no-a11y'] : []),
+    ...probeFlags,
     ...(recordVideo ? ['--video'] : []),
     '--expose',
     ...(ctx.keepLive ? ['--keep'] : []),
@@ -721,5 +726,5 @@ export async function runStandaloneBrowserAb(
     ctx.notVerified.push(`Standalone browser A/B error: ${browserDiff.error}`);
   }
 
-  return { surfaceDiff, browserDiff, keptUrls, keptComposeFiles };
+  return { surfaceDiff, browserDiff, keptUrls, keptComposeFiles, setupCommand, probeFlags };
 }

@@ -107,6 +107,8 @@ export const VerifiedFindingSchema = CandidateFindingSchema.extend({
   reassessedSeverity: SeveritySchema,
   confidence: z.number().min(0).max(100),
   verificationEvidence: z.string().min(1),
+  liveProofTimeoutSeconds: z.number().int().positive().optional(),
+  liveProofMode: z.enum(['shell', 'browser']).optional(),
   liveProofCommand: z.string().optional(),
   liveProofOutput: z.string().optional(),
 });

@@ -316,6 +316,9 @@ diff --git a/tests/phpunit/CRM/Queue/SqlTest.php b/tests/phpunit/CRM/Queue/SqlTe
     });
 
     expect(ckAbAttempts).toBe(2);
+    expect(outcome.abReport.checks[0]?.replay?.command).toContain('ckcoretest');
+    expect(outcome.abReport.checks[0]?.replay?.mounts.join(' ')).toContain('B/tests');
+    expect(outcome.abReport.checks[0]?.replay?.mounts.join(' ')).not.toContain(repoDir);
     const proof = outcome.abReport.checks.find((c) => c.name === 'proof-of-fix');
     expect(proof?.status).toBe('PASS');
     expect(proof?.fixed).toEqual(['CRM_Queue_SqlTest::testClaim']);

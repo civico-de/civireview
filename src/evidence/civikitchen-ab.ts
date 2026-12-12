@@ -1,3 +1,4 @@
+import { portableMounts } from './ab/replay.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -293,6 +294,7 @@ export async function runCiviKitchenAb(
   mkdirSync(outRoot, { recursive: true });
 
   const checks: AbCheckResult[] = [];
+  let standaloneReplay: AbCheckResult['replay'];
   const staticFindings: StaticDeltaFinding[] = [];
   const toolsRun: string[] = [];
   let demoArtifactsDir: string | undefined;
@@ -512,6 +514,10 @@ export async function runCiviKitchenAb(
         res = await execFn(args, { timeoutMs });
       }
 
+      const portable = portableMounts(mounts, worktreeA, worktreeB);
+      const replay = portable
+        ? { mounts: portable, flags: extraFlags, command: effectiveInnerCmd }
+        : undefined;
       if (existsSync(jsonReportPath)) {
         try {
           const rawJson = readFileSync(jsonReportPath, 'utf8');
@@ -538,16 +544,19 @@ export async function runCiviKitchenAb(
             subOut,
             stdout: res.stdout,
             stderr: res.stderr,
-            check: buildAbCheckFromJson({
-              name,
-              args,
-              imageA: imgA,
-              imageB: imgB,
-              res,
-              parsedJson,
-              hasProductionCodeChange,
-              addedTestMethods,
-            }),
+            check: {
+              replay,
+              ...buildAbCheckFromJson({
+                name,
+                args,
+                imageA: imgA,
+                imageB: imgB,
+                res,
+                parsedJson,
+                hasProductionCodeChange,
+                addedTestMethods,
+              }),
+            },
           };
         } catch {
           // Fall through to stdout parsing if JSON file was malformed
@@ -574,6 +583,7 @@ export async function runCiviKitchenAb(
         res,
         addedTestMethods,
       });
+      check.replay = replay;
       if (check.status === 'ERROR') {
         const durStr =
           res.durationMs !== undefined ? ` after ${(res.durationMs / 1000).toFixed(1)}s` : '';
@@ -896,6 +906,14 @@ export async function runCiviKitchenAb(
         keptComposeFiles,
         notVerified,
       });
+      const portable = portableMounts(abMounts, worktreeA, worktreeB);
+      if (portable && browserOutcome.setupCommand) {
+        standaloneReplay = {
+          mounts: portable,
+          flags: browserOutcome.probeFlags ?? [],
+          command: browserOutcome.setupCommand,
+        };
+      }
       surfaceDiff = browserOutcome.surfaceDiff;
       browserDiff = browserOutcome.browserDiff;
       browserSkipped = browserOutcome.browserSkipped;
@@ -946,6 +964,7 @@ export async function runCiviKitchenAb(
     abReport: {
       executed: checks.length > 0 || browserDiff !== undefined,
       ckCommand: ck.label,
+      standaloneReplay,
       imageA,
       imageB,
       checks,

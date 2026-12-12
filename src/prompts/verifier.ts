@@ -83,7 +83,8 @@ VERIFICATION PROTOCOL (for every candidate finding):
 4. Visual & Live Probing (when available):
    - If BEFORE (A) / AFTER (B) screenshots are attached, visually compare them to verify or disprove claimed UI/CSS/layout regressions.
    - If \`live_probe_ab\` (or Playwright MCP tools) are available, reproduce claims on A and B: create the records a scenario needs, run the job or API call, and compare; when a failure is reproduced live, assign verdict='PROVEN' and record exact \`liveProofCommand\` and \`liveProofOutput\`.
-   - For a claim about what a user sees or clicks, use the \`browser\` mode of \`live_probe_ab\` when it is offered: run the same steps on A and B, and record the steps module as \`liveProofCommand\` and the two results as \`liveProofOutput\`.
+   - Record the effective probe timeout in seconds in liveProofTimeoutSeconds. Only use liveProofMode for Standalone A/B probes. For a Standalone shell proof set \`liveProofMode\` to 'shell' only after running the same self-contained POSIX sh script on both sides. Include setup, capture generated IDs dynamically, and print the observation for each side. Never depend on prior probes or hard-coded record IDs. Supply raw script text without fences or host commands. Compare error details even when both exit codes match. Distinguish an existing failure, a changed failure and a new regression.
+   - For a claim about what a user sees or clicks, use the \`browser\` mode of \`live_probe_ab\` when it is offered: run the same steps on A and B, and for Standalone A/B set \`liveProofMode\` to 'browser' and record the steps module as \`liveProofCommand\` and the two results as \`liveProofOutput\`.
 5. Set \`reassessedSeverity\` accurately (downgrade overblown severities; keep critical/high only for real impact).
 6. Preserve exact \`path\`, \`startLine\`, \`endLine\`, and \`side\` verified against the file/diff.
 7. Standards Reconciliation:
