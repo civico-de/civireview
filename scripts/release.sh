@@ -60,6 +60,6 @@ git add package.json CHANGELOG.md
 git commit -q -m "chore: release v$version"
 git tag "v$version"
 git push origin main "v$version"
-gh release create "v$version" --title "v$version" --notes-file "$notes_file" --verify-tag
+gh release create "v$version" -R civico-de/civireview --title "v$version" --notes-file "$notes_file" --verify-tag
 rm -f "$notes_file"
 echo "Released v$version"
