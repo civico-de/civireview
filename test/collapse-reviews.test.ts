@@ -35,12 +35,14 @@ function collapseOctokit(
     failThreadIds?: string[];
     failThreadError?: Error;
     failListThreads?: Error;
+    failIssueComment?: Error;
   },
 ) {
   const updates: Array<{ review_id: number; body: string }> = [];
   const commentUpdates: Array<{ comment_id: string; body: string }> = [];
   const resolved: string[] = [];
   const calls: string[] = [];
+  const issueComments: Array<{ repo: string; issue_number: number; body: string }> = [];
   const octokit: PublisherOctokit = {
     async graphql(query, variables) {
       calls.push('graphql');
@@ -132,15 +134,27 @@ function collapseOctokit(
           throw new Error('unexpected createReplyForReviewComment');
         },
       },
+      issues: {
+        async createComment({ owner, repo, issue_number, body }) {
+          if (threadOpts?.failIssueComment) throw threadOpts.failIssueComment;
+          issueComments.push({ repo: `${owner}/${repo}`, issue_number, body });
+          return {};
+        },
+      },
     },
   };
-  return { octokit, updates, commentUpdates, resolved, calls };
+  return { octokit, updates, commentUpdates, resolved, calls, issueComments };
 }
 
-function publishWith(octokit: PublisherOctokit, warnings: string[] = [], dryRun = false) {
+function publishWith(
+  octokit: PublisherOctokit,
+  warnings: string[] = [],
+  dryRun = false,
+  repo = 'civicrm-core',
+) {
   return publishReview({
     owner: 'civicrm',
-    repo: 'civicrm-core',
+    repo,
     prNumber: 99,
     review: makeSampleReview(),
     bundle: makeSampleBundle(),
@@ -326,7 +340,7 @@ describe('collapsing earlier reviews', () => {
       NEW_URL,
       '2026-11-23',
     );
-    const { octokit, resolved } = collapseOctokit(
+    const { octokit, resolved, issueComments } = collapseOctokit(
       [
         { id: 1, body: collapsed, user: { login: BOT } },
         { id: 2, body: oldReviewBody('2222222bbbb', 'ISSUES_FOUND'), user: { login: BOT } },
@@ -354,6 +368,7 @@ describe('collapsing earlier reviews', () => {
 
     expect(res.resolvedThreadIds).toEqual(['PRRT_1', 'PRRT_5']);
     expect(resolved).toEqual(['PRRT_1', 'PRRT_5']);
+    expect(issueComments).toEqual([]);
   });
 
   test('a failed thread resolution is logged and other threads still resolve', async () => {
@@ -402,11 +417,13 @@ describe('collapsing earlier reviews', () => {
     ]);
   });
 
-  test('when ResolveReviewThread is forbidden, earlier inline comments are collapsed in place', async () => {
-    const warnings: string[] = [];
-    const alreadyCollapsed =
-      'Superseded by [the review of 2026-11-23](https://example.org)\n\n<details><summary>Earlier comment</summary>\n\nold\n\n</details>\n<!-- civireview:collapsed -->';
-    const { octokit, commentUpdates, resolved } = collapseOctokit(
+  const forbidden = new Error(
+    'civireview does not have the correct permissions to execute `ResolveReviewThread`',
+  );
+  const alreadyCollapsed =
+    'Superseded by [the review of 2026-11-23](https://example.org)\n\n<details><summary>Earlier comment</summary>\n\nold\n\n</details>\n<!-- civireview:collapsed -->';
+  function forbiddenOctokit(failIssueComment?: Error) {
+    return collapseOctokit(
       [{ id: 1, body: oldReviewBody('1111111aaaa', 'ISSUES_FOUND'), user: { login: BOT } }],
       [],
       undefined,
@@ -448,22 +465,53 @@ describe('collapsing earlier reviews', () => {
             },
           ],
         ],
-        failThreadError: new Error(
-          'civireview does not have the correct permissions to execute `ResolveReviewThread`',
-        ),
+        failThreadError: forbidden,
+        failIssueComment,
       },
     );
+  }
+
+  test('when ResolveReviewThread is forbidden on civicrm-core, one /resolve-outdated is posted', async () => {
+    const warnings: string[] = [];
+    const { octokit, commentUpdates, resolved, issueComments } = forbiddenOctokit();
 
     const res = await publishWith(octokit, warnings);
 
     expect(res.posted).toBe(true);
     expect(resolved).toEqual([]);
+    expect(issueComments).toEqual([
+      { repo: 'civicrm/civicrm-core', issue_number: 99, body: '/resolve-outdated' },
+    ]);
+    expect(commentUpdates).toEqual([]);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('collapsing earlier inline comments instead');
+    expect(warnings[0]).toContain('No permission to resolve review threads');
+  });
+
+  test('when /resolve-outdated cannot be posted, earlier inline comments are collapsed in place', async () => {
+    const warnings: string[] = [];
+    const { octokit, commentUpdates, issueComments } = forbiddenOctokit(new Error('Server Error'));
+
+    const res = await publishWith(octokit, warnings);
+
+    expect(res.posted).toBe(true);
+    expect(issueComments).toEqual([]);
+    expect(warnings[1]).toContain('Could not post /resolve-outdated: Error: Server Error');
+    expect(warnings[2]).toBe('Collapsing earlier inline comments instead.');
     expect(commentUpdates.map((u) => u.comment_id)).toEqual(['PRRC_1', 'PRRC_3']);
     expect(commentUpdates[0]!.body).toContain(
       `Superseded by [the review of 2026-11-24](${NEW_URL})`,
     );
     expect(commentUpdates[0]!.body).toContain('**[MEDIUM] Old bug**');
+  });
+
+  test('a repository without the PR command gets its inline comments collapsed, not the command', async () => {
+    const warnings: string[] = [];
+    const { octokit, commentUpdates, issueComments } = forbiddenOctokit();
+
+    await publishWith(octokit, warnings, false, 'civicrm-packages');
+
+    expect(issueComments).toEqual([]);
+    expect(warnings).toHaveLength(2);
+    expect(commentUpdates.map((u) => u.comment_id)).toEqual(['PRRC_1', 'PRRC_3']);
   });
 });

@@ -238,6 +238,11 @@ model chooses them.
 - After posting, civireview's own earlier reviews on the PR are rewritten to one line
   that links the new review, with the old body folded below and its marker kept. A
   dry run changes nothing, and a failed rewrite is logged without failing the run.
+  Their unresolved inline threads whose code has changed since are resolved. An
+  account without write access may not resolve them; on `civicrm/civicrm-core` it then
+  comments `/resolve-outdated`, which the repository's PR commands run for it.
+  Elsewhere, or when that comment fails, the threads' first comments are folded under
+  a link to the new review instead.
 
 A reply to `@civireview <question>` inside a review thread takes a shorter path: one
 model call with the thread, the PR and its diff, posted into that thread. No instance

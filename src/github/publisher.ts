@@ -60,6 +60,14 @@ export interface PublisherOctokit {
         body: string;
       }): Promise<{ data: { id: number; html_url?: string } }>;
     };
+    issues?: {
+      createComment(params: {
+        owner: string;
+        repo: string;
+        issue_number: number;
+        body: string;
+      }): Promise<unknown>;
+    };
     reactions?: {
       createForIssueComment(params: {
         owner: string;
@@ -326,6 +334,32 @@ function isResolvePermissionError(err: unknown): boolean {
   return status === 403 || /does not have the correct permissions|forbidden/i.test(String(err));
 }
 
+/** Repositories whose PR commands resolve the commenter's own outdated review threads. */
+export const RESOLVE_OUTDATED_REPOS = new Set(['civicrm/civicrm-core']);
+export const RESOLVE_OUTDATED_COMMAND = '/resolve-outdated';
+
+/** Asks the repository's PR commands to resolve the poster's outdated threads; true once posted. */
+async function requestResolveOutdated(
+  octokit: PublisherOctokit,
+  pr: { owner: string; repo: string; prNumber: number },
+  warn: (msg: string) => void,
+): Promise<boolean> {
+  const fullName = `${pr.owner}/${pr.repo}`.toLowerCase();
+  if (!RESOLVE_OUTDATED_REPOS.has(fullName) || !octokit.rest.issues) return false;
+  try {
+    await octokit.rest.issues.createComment({
+      owner: pr.owner,
+      repo: pr.repo,
+      issue_number: pr.prNumber,
+      body: RESOLVE_OUTDATED_COMMAND,
+    });
+    return true;
+  } catch (err) {
+    warn(`Could not post ${RESOLVE_OUTDATED_COMMAND}: ${String(err)}${permissionHeaders(err)}`);
+    return false;
+  }
+}
+
 async function resolveEarlierReviewThreads(
   octokit: PublisherOctokit,
   pr: { owner: string; repo: string; prNumber: number },
@@ -363,6 +397,7 @@ async function resolveEarlierReviewThreads(
   }
 
   const resolved: string[] = [];
+  const unresolvable: ReviewThreadNode[] = [];
   let resolveForbidden = false;
   for (const thread of threads) {
     // Leave resolved threads untouched and keep still-active (non-outdated) threads open.
@@ -376,26 +411,31 @@ async function resolveEarlierReviewThreads(
     ) {
       continue;
     }
-    if (!resolveForbidden) {
-      try {
-        await graphql.call(octokit, RESOLVE_REVIEW_THREAD_MUTATION, { threadId: thread.id });
-        resolved.push(thread.id);
-        continue;
-      } catch (err) {
-        if (isResolvePermissionError(err)) {
-          resolveForbidden = true;
-          warn(
-            `No permission to resolve review threads; collapsing earlier inline comments instead: ${String(err)}${permissionHeaders(err)}`,
-          );
-        } else {
-          warn(
-            `Could not resolve earlier review thread ${thread.id}: ${String(err)}${permissionHeaders(err)}`,
-          );
-          continue;
-        }
+    if (resolveForbidden) {
+      unresolvable.push(thread);
+      continue;
+    }
+    try {
+      await graphql.call(octokit, RESOLVE_REVIEW_THREAD_MUTATION, { threadId: thread.id });
+      resolved.push(thread.id);
+    } catch (err) {
+      if (isResolvePermissionError(err)) {
+        resolveForbidden = true;
+        unresolvable.push(thread);
+        warn(`No permission to resolve review threads: ${String(err)}${permissionHeaders(err)}`);
+      } else {
+        warn(
+          `Could not resolve earlier review thread ${thread.id}: ${String(err)}${permissionHeaders(err)}`,
+        );
       }
     }
-    // Fallback when ResolveReviewThread is forbidden: collapse the bot's own root comment.
+  }
+  if (unresolvable.length === 0) return resolved;
+  if (await requestResolveOutdated(octokit, pr, warn)) return resolved;
+
+  warn('Collapsing earlier inline comments instead.');
+  for (const thread of unresolvable) {
+    const root = thread.comments?.nodes?.[0];
     if (!root?.id || !root.body || COLLAPSED_RE.test(root.body)) continue;
     try {
       await graphql.call(octokit, UPDATE_REVIEW_COMMENT_MUTATION, {

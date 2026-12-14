@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Outdated threads on civicrm-core are resolved through `/resolve-outdated`**: when the posting account may not resolve its earlier review threads, it comments `/resolve-outdated` on the PR once, and civicrm-core's PR commands resolve the account's own outdated threads. Other repositories, or a failed comment, keep the fallback of folding the threads' first comments.
+
 ## [0.9.0] - 2026-12-12
 
 ### Changed
