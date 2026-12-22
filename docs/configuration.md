@@ -76,6 +76,10 @@ backoff (or the provider's `retry-after`) within the stage deadline. Once a mode
 has responded, a failure stops the stage to avoid repeating tool work. The
 runner logs each switch and records the model that completes the stage.
 
+A request OpenAI's content filter declines as a cybersecurity risk advances the list in
+the same way. When no fallback is left, or the model had already responded, a declined
+specialist is left out of the review and named under *Verification*.
+
 With 1Password CLI, put `op://` references in a gitignored env file alongside
 `CIVIREVIEW_MODEL_FALLBACKS`. For example:
 

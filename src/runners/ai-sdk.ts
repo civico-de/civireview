@@ -30,6 +30,7 @@ import {
   isApiProvider,
   parseModelSpec,
   StageProviderError,
+  StageRefusedError,
   type ParsedModelSpec,
   type StageImageInput,
   type StageRequest,
@@ -60,12 +61,38 @@ const apiErrorBody = z.object({
   }),
 });
 
-function providerFailureReason(error: unknown, provider: ParsedModelSpec['provider']) {
+function providerFailure(
+  error: unknown,
+  provider: ParsedModelSpec['provider'],
+  context: string,
+  canRetry: boolean,
+): StageProviderError | undefined {
   const cause = RetryError.isInstance(error) ? error.lastError : error;
+  if (
+    provider === 'openai' &&
+    cause instanceof Error &&
+    /\bflagged for possible cybersecurity risk\b/i.test(cause.message)
+  ) {
+    return new StageRefusedError(
+      `Provider content filter declined the request ${context}`,
+      canRetry,
+    );
+  }
+  const failure = providerFailureReason(cause, error, provider);
+  return (
+    failure && new StageProviderError(`${failure.reason} ${context}`, canRetry, failure.transient)
+  );
+}
+
+function providerFailureReason(
+  cause: unknown,
+  error: unknown,
+  provider: ParsedModelSpec['provider'],
+): { reason: string; transient?: boolean } | undefined {
   if (!APICallError.isInstance(cause) || cause.statusCode === undefined) return;
 
   const status = cause.statusCode;
-  if (status === 401) return 'API key rejected (HTTP 401)';
+  if (status === 401) return { reason: 'API key rejected (HTTP 401)' };
   const body = apiErrorBody.safeParse(cause.data).data?.error;
   const billing =
     status === 402 ||
@@ -76,13 +103,17 @@ function providerFailureReason(error: unknown, provider: ParsedModelSpec['provid
       /^(Your credit balance is too low|You have reached your specified API usage limits)\b/i.test(
         cause.message,
       ));
-  if (billing) return `Provider credit or spend limit reached (HTTP ${status})`;
+  if (billing) return { reason: `Provider credit or spend limit reached (HTTP ${status})` };
   if (status === 429) {
     const attempts = RetryError.isInstance(error) ? `, ${error.errors.length} attempts` : '';
     const detail = (body?.message ?? cause.message).replace(/\borg-\w+/g, 'org-…').slice(0, 240);
-    return `Provider rate limited the request (HTTP 429${attempts}: ${detail})`;
+    return {
+      reason: `Provider rate limited the request (HTTP 429${attempts}: ${detail})`,
+      transient: true,
+    };
   }
-  if (TRANSIENT_STATUSES.has(status)) return `Temporary provider failure (HTTP ${status})`;
+  if (TRANSIENT_STATUSES.has(status))
+    return { reason: `Temporary provider failure (HTTP ${status})`, transient: true };
 }
 
 function buildMultimodalUserMessage(
@@ -382,14 +413,14 @@ export class AiSdkRunner implements StageRunner {
           },
         });
       } catch (err) {
-        const reason = providerFailureReason(err, parsed.provider);
-        if (reason) {
-          const phase = receivedModelResponse ? ' after a model response' : '';
-          throw new StageProviderError(
-            `${reason} for ${req.model}${credential}${phase}`,
-            !receivedModelResponse,
-          );
-        }
+        const phase = receivedModelResponse ? ' after a model response' : '';
+        const failed = providerFailure(
+          err,
+          parsed.provider,
+          `for ${req.model}${credential}${phase}`,
+          !receivedModelResponse,
+        );
+        if (failed) throw failed;
         if (NoObjectGeneratedError.isInstance(err)) {
           throw noStructuredOutputError(
             req,
@@ -442,13 +473,13 @@ export class AiSdkRunner implements StageRunner {
             });
             reply = { success: true, data: repair.output };
           } catch (repairErr) {
-            const reason = providerFailureReason(repairErr, parsed.provider);
-            if (reason) {
-              throw new StageProviderError(
-                `${reason} for ${req.model}${credential} during response repair`,
-                false,
-              );
-            }
+            const failed = providerFailure(
+              repairErr,
+              parsed.provider,
+              `for ${req.model}${credential} during response repair`,
+              false,
+            );
+            if (failed) throw failed;
             if (!NoObjectGeneratedError.isInstance(repairErr) && !repair) throw repairErr;
             throw failure(repairErr, result.steps.length + 1, repair?.text);
           }

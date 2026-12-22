@@ -43,9 +43,19 @@ export class StageProviderError extends Error {
   constructor(
     message: string,
     readonly canRetry = true,
+    /** Set when the same request may work later. */
+    readonly transient = false,
   ) {
     super(message);
     this.name = 'StageProviderError';
+  }
+}
+
+/** The provider's content filter declined the request; the same prompt would be declined again. */
+export class StageRefusedError extends StageProviderError {
+  constructor(message: string, canRetry = true) {
+    super(message, canRetry);
+    this.name = 'StageRefusedError';
   }
 }
 

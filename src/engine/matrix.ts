@@ -12,7 +12,12 @@ import type {
   VerifiedFinding,
 } from './schemas.ts';
 import { cmsScope } from '../evidence/cms-scope.ts';
-import { CMS_CHECK, isConfirmedFinding, unverifiedRuntimeChecks } from './findings.ts';
+import {
+  CMS_CHECK,
+  hasUnreviewedPart,
+  isConfirmedFinding,
+  unverifiedRuntimeChecks,
+} from './findings.ts';
 
 export const CANONICAL_STANDARD_CODES = new Set<string>([
   'r-explain',
@@ -774,6 +779,10 @@ export function computeConfidenceScore(params: {
   const reviewerThread = byCheck.get('Reviewer Thread');
   if (reviewerThread?.status === 'WARN') {
     capAt(4, `unaddressed reviewer feedback (${reviewerThread.detail})`);
+  }
+
+  if (hasUnreviewedPart(verificationMatrix)) {
+    capAt(3, 'part of the code was not reviewed');
   }
 
   const isLowRiskKind = prKind === 'docs-only' || prKind === 'core-ref-nfc';

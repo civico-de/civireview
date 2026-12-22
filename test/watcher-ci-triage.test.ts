@@ -6,6 +6,7 @@ import { loadConfig } from '../src/config/loader.ts';
 import type { CiStatusReport } from '../src/evidence/types.ts';
 import type { HeadCi } from '../src/github/ci-status.ts';
 import {
+  GIVE_UP_NOTICE,
   loadSeenState,
   runWatcherOnce,
   type WatcherOctokit,
@@ -550,7 +551,8 @@ test('three retriage errors drain only that request and preserve the ordinary CI
     expect(result.outcome?.drained).toBe(attempt === 3);
   }
   expect((await run.pass({ planWork: true })).work).toEqual([]);
-  expect(run.notices).toHaveLength(1);
+  expect(run.notices).toHaveLength(2);
+  expect(run.notices[1]).toBe(GIVE_UP_NOTICE);
   expect(run.edits).toEqual([]);
   expect(run.retried).toEqual([]);
   run.setState('success');

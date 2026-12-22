@@ -245,9 +245,12 @@ function buildLightweightReplyConfig(config: ResolvedCiviReviewConfig): Resolved
   };
 }
 
-// Posted once a mention is given up on a broken A/B harness. No "@": the bot's own comment must not read as a mention.
+// Posted once a mention is given up. No "@": the bot's own comment must not read as a mention.
 export const HARNESS_NOTICE =
   "Review not posted: the test environment could not run the tests on the base or on this PR, so the result would not mean anything. This is on our side, not the PR's. Mention civireview again later to retry.";
+
+export const GIVE_UP_NOTICE =
+  "Request not completed: civireview stopped with an error and does not try again on its own. This is on our side, not the PR's. Mention civireview again later to retry.";
 
 export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPassResult> {
   const allowedAuthors = options.allowedAuthors ?? options.config.watch?.allowedAuthors ?? [];
@@ -817,7 +820,9 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       });
       if (!options.dryRun) {
         state.failedAttempts = { ...state.failedAttempts, [key]: attempts };
+        let givenUp = giveUp;
         if (giveUp && !retriage && ci?.state === 'failure' && ciKey && ci.failureId) {
+          givenUp = false;
           // A failed triage must leave the review eligible once CI turns green.
           state.ciActions ??= {};
           state.ciActions[ciKey] = {
@@ -833,17 +838,17 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           delete state.failedAttempts[key];
         }
         saveSeenState(statePath, state, nowFn());
-        if (giveUp && err instanceof AbHarnessError) {
+        if (givenUp) {
           try {
             await octokit.rest.issues.createComment({
               owner: mention.owner,
               repo: mention.repo,
               issue_number: mention.prNumber,
-              body: HARNESS_NOTICE,
+              body: err instanceof AbHarnessError ? HARNESS_NOTICE : GIVE_UP_NOTICE,
             });
           } catch (postErr) {
             options.logger?.warn(
-              `Could not post the harness notice on ${mention.repoFullName}#${mention.prNumber}: ${postErr instanceof Error ? postErr.message : String(postErr)}`,
+              `Could not post the give-up notice on ${mention.repoFullName}#${mention.prNumber}: ${postErr instanceof Error ? postErr.message : String(postErr)}`,
             );
           }
         }

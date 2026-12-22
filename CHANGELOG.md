@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A declined stage no longer discards the review**: when OpenAI's content filter declines a specialist, the review is posted without that part. The same goes for a declined follow-up check or final audit. The matrix row *Code review* names what is missing, the score is at most 3/5 and a review without findings reads *Not verified*. The review still fails when triage, every specialist or the verifier of open candidates is declined.
+- **Every given-up mention gets a comment**: the bot says once on the PR that the request was not completed, whatever the error. Only a broken A/B harness used to be reported. A failed CI triage stays silent, because its review is still queued.
 - **Outdated threads on civicrm-core are resolved through `/resolve-outdated`**: when the posting account may not resolve its earlier review threads, it comments `/resolve-outdated` on the PR once, and civicrm-core's PR commands resolve the account's own outdated threads. Other repositories, or a failed comment, keep the fallback of folding the threads' first comments.
 
 ## [0.9.0] - 2026-12-12

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config/loader.ts';
 import {
+  GIVE_UP_NOTICE,
   HARNESS_NOTICE,
   loadSeenState,
   runWatcherOnce,
@@ -231,11 +232,27 @@ describe('watcher failure handling and state file', () => {
     expect(HARNESS_NOTICE).not.toContain('@');
   });
 
-  test('other failures give up without a notice', async () => {
+  test('any other failure posts one general notice without the error when given up', async () => {
     const { pass, notices } = makeFailingSetup([102], new Error('verifier crashed'));
     await pass();
     await pass();
+    expect(notices).toEqual([]);
     await pass();
+    await pass();
+    expect(notices).toEqual([{ issue_number: 7, body: GIVE_UP_NOTICE }]);
+    expect(GIVE_UP_NOTICE).not.toContain('@');
+  });
+
+  test('a review stopped by its budget posts the notice at once', async () => {
+    const { pass, notices } = makeFailingSetup([102], new BudgetExceededError(2, 2, 'verifier'));
+    await pass();
+    expect(notices).toEqual([{ issue_number: 7, body: GIVE_UP_NOTICE }]);
+  });
+
+  test('a completed review posts no notice', async () => {
+    const { pass, notices, published } = makeFailingSetup([102]);
+    await pass();
+    expect(published).toEqual([102]);
     expect(notices).toEqual([]);
   });
 

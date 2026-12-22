@@ -1,6 +1,7 @@
-import { formatUsd } from '../runners/pricing.ts';
+import { estimateStageCostUsd, formatUsd, roundUsd } from '../runners/pricing.ts';
 import type { StageUsage } from '../runners/types.ts';
-import type { ModelSpec } from '../config/schema.ts';
+import type { EffortLevel, ModelSpec } from '../config/schema.ts';
+import type { TokenUsageTotals } from './schemas.ts';
 
 /** ` (read_file:5, live_probe_ab:2)`, or nothing without named calls. */
 function formatToolCounts(toolUses: StageUsage['toolUses']): string {
@@ -46,4 +47,69 @@ export function formatStageTelemetry(params: {
     ` cache_read=${cacheRead.toLocaleString('en-US')} (${hitPct}% hit)${firstStr}` +
     ` out=${usage.outputTokens.toLocaleString('en-US')}${costStr}`
   );
+}
+
+export function formatTotalTelemetry(totals: TokenUsageTotals, totalDurationMs: number): string {
+  const cacheWrite = totals.cacheWriteInputTokens ?? 0;
+  const cacheRead = totals.cachedInputTokens ?? 0;
+  const totalIn = totals.inputTokens + cacheWrite + cacheRead;
+  const hitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
+  const stages = totals.byStage?.length ?? 0;
+  const costStr =
+    totals.estimatedUsd !== undefined ? ` cost=${formatUsd(totals.estimatedUsd)}` : '';
+  return (
+    `[telemetry] total stages=${stages} dur=${(totalDurationMs / 1000).toFixed(1)}s` +
+    ` in=${totals.inputTokens.toLocaleString('en-US')}` +
+    ` cache_write=${cacheWrite.toLocaleString('en-US')}` +
+    ` cache_read=${cacheRead.toLocaleString('en-US')} (${hitPct}% hit)` +
+    ` out=${totals.outputTokens.toLocaleString('en-US')}${costStr}`
+  );
+}
+
+export function accumulateUsage(
+  totals: TokenUsageTotals,
+  stage: string,
+  model: ModelSpec,
+  usage: StageUsage | undefined,
+  effort: EffortLevel,
+): { recorded: boolean; stageCost?: number } {
+  if (!usage) return { recorded: false };
+  totals.inputTokens += usage.inputTokens;
+  totals.outputTokens += usage.outputTokens;
+  totals.totalTokens += usage.totalTokens;
+  if (usage.cachedInputTokens !== undefined) {
+    totals.cachedInputTokens = (totals.cachedInputTokens ?? 0) + usage.cachedInputTokens;
+  }
+  if (usage.cacheWriteInputTokens !== undefined) {
+    totals.cacheWriteInputTokens =
+      (totals.cacheWriteInputTokens ?? 0) + usage.cacheWriteInputTokens;
+  }
+  const stageCost = estimateStageCostUsd(model, usage);
+  if (stageCost !== undefined) {
+    totals.estimatedUsd = roundUsd((totals.estimatedUsd ?? 0) + stageCost);
+  }
+  if (!totals.byStage) {
+    totals.byStage = [];
+  }
+  totals.byStage.push({
+    stage,
+    model,
+    effort,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    ...(usage.cachedInputTokens !== undefined
+      ? { cachedInputTokens: usage.cachedInputTokens }
+      : {}),
+    ...(usage.cacheWriteInputTokens !== undefined
+      ? { cacheWriteInputTokens: usage.cacheWriteInputTokens }
+      : {}),
+    totalTokens: usage.totalTokens,
+    ...(stageCost !== undefined ? { estimatedUsd: stageCost } : {}),
+    ...(usage.steps !== undefined ? { steps: usage.steps } : {}),
+    ...(usage.toolCalls !== undefined ? { toolCalls: usage.toolCalls } : {}),
+    ...(usage.toolUses?.length ? { toolUses: usage.toolUses } : {}),
+    ...(usage.stepUsage?.length ? { stepUsage: usage.stepUsage } : {}),
+    ...(usage.promptChars ? { promptChars: usage.promptChars } : {}),
+  });
+  return { recorded: true, stageCost };
 }

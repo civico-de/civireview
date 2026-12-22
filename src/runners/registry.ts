@@ -10,6 +10,7 @@ import {
   isApiProvider,
   parseModelSpec,
   StageProviderError,
+  StageRefusedError,
   type StageRequest,
   type StageResult,
   type StageRunner,
@@ -120,6 +121,7 @@ export async function runStage<T>(
   const fallbacks = modelFallbacks(req.model);
   const started = Date.now();
   let previousFailure: StageProviderError | undefined;
+  let refusal: StageRefusedError | undefined;
   for (const attempt of [{ model: req.model, apiKeyEnv: req.apiKeyEnv }, ...fallbacks]) {
     const { provider } = parseModelSpec(attempt.model);
     const runner = registry.get(provider);
@@ -128,7 +130,7 @@ export async function runStage<T>(
     if (previousFailure) {
       if (timeoutMs !== undefined) {
         timeoutMs -= Date.now() - started;
-        if (timeoutMs <= 0) throw previousFailure;
+        if (timeoutMs <= 0) throw refusal ?? previousFailure;
       }
       const key = attempt.apiKeyEnv ? ` (${attempt.apiKeyEnv})` : '';
       console.warn(
@@ -140,7 +142,10 @@ export async function runStage<T>(
     } catch (error) {
       if (!(error instanceof StageProviderError) || !error.canRetry) throw error;
       previousFailure = error;
+      if (error instanceof StageRefusedError) refusal = error;
+      // A fallback that may work later is worth another attempt at the whole stage.
+      else if (error.transient) refusal = undefined;
     }
   }
-  throw previousFailure;
+  throw refusal ?? previousFailure;
 }

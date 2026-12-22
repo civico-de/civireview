@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { hasConfiguredStageKey, runStage } from '../src/runners/registry.ts';
+import { StageRefusedError } from '../src/runners/types.ts';
 
 const schema = z.object({ verdict: z.string() });
 const primary = 'anthropic:claude-sonnet-5-5';
@@ -200,6 +201,56 @@ test.each([
 
   expect((await review()).model).toBe(fallback);
   expect(requests.map(({ endpoint }) => endpoint)).toEqual(['/v1/messages', '/v1/responses']);
+});
+
+const flagged =
+  'This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.';
+
+test('a declined OpenAI request tries the next model and otherwise ends as a refusal', async () => {
+  process.env.CIVIREVIEW_MODEL_FALLBACKS = JSON.stringify({ openai: [{ model: primary }] });
+  reply = (req) =>
+    req.endpoint === '/v1/responses' ? rejected(400, flagged) : anthropicResponse();
+  expect((await review(fallback)).model).toBe(primary);
+
+  reply = (req) => rejected(req.endpoint === '/v1/responses' ? 400 : 503, flagged);
+  await expect(review(fallback)).rejects.toThrow('Temporary provider failure (HTTP 503)');
+
+  delete process.env.ANTHROPIC_API_KEY;
+  await expect(review(fallback)).rejects.toBeInstanceOf(StageRefusedError);
+});
+
+test('a request declined after a tool call is a refusal and is not replayed', async () => {
+  process.env.CIVIREVIEW_MODEL_FALLBACKS = JSON.stringify({ openai: [{ model: primary }] });
+  reply = (req) =>
+    requests.length === 1
+      ? Response.json({
+          id: 'resp_1',
+          object: 'response',
+          created_at: 1700000000,
+          status: 'completed',
+          model: req.body.model,
+          output: [
+            {
+              id: 'fc_1',
+              type: 'function_call',
+              call_id: 'call_1',
+              name: 'read_file',
+              arguments: '{"path":"example.txt"}',
+              status: 'completed',
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+        })
+      : rejected(400, flagged);
+  await expect(review(fallback)).rejects.toBeInstanceOf(StageRefusedError);
+  expect(requests.map(({ endpoint }) => endpoint)).toEqual(['/v1/responses', '/v1/responses']);
+});
+
+test('an ordinary OpenAI HTTP 400 is no refusal', async () => {
+  reply = () => rejected(400);
+  const failure = await review(fallback).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure).not.toBeInstanceOf(StageRefusedError);
 });
 
 test.each(['credit_balance_exhausted', 'api_key_spend_limit_exceeded', 'insufficient_quota'])(

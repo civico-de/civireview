@@ -131,6 +131,22 @@ export function deduplicateVerifiedFindings(findings: VerifiedFinding[]): Verifi
   return kept;
 }
 
+const LENS_CHECK = 'Code review';
+
+/** The matrix row for review parts the model provider declined. */
+export function declinedPartsRow(parts: string[]): VerificationMatrixEntry {
+  return {
+    check: LENS_CHECK,
+    status: 'NOT_VERIFIED',
+    detail: `The model provider declined these parts, so they are missing: ${parts.join(', ')}. Mention civireview again with \`--full\` to repeat the review.`,
+  };
+}
+
+/** True when a part of the code review is missing. */
+export function hasUnreviewedPart(verificationMatrix: VerificationMatrixEntry[] = []): boolean {
+  return verificationMatrix.some((m) => m.check === LENS_CHECK && m.status === 'NOT_VERIFIED');
+}
+
 /** The verdict on findings and checks; a code PR with nothing found and no runtime result is not verified. */
 export function computeFinalVerdict(
   findings: VerifiedFinding[],
@@ -139,7 +155,8 @@ export function computeFinalVerdict(
 ): FinalVerdict {
   const verdict = findingsVerdict(findings, verificationMatrix);
   return verdict === 'NO_ISSUES_FOUND' &&
-    unverifiedRuntimeChecks(verificationMatrix, prKind).length > 0
+    (hasUnreviewedPart(verificationMatrix) ||
+      unverifiedRuntimeChecks(verificationMatrix, prKind).length > 0)
     ? 'NOT_VERIFIED'
     : verdict;
 }

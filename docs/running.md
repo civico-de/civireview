@@ -184,7 +184,9 @@ bun run bin/civireview.ts watch \
 The watcher keeps processed comment ids and the budget records in a state file
 (`--state`, default `.civireview-state/seen.json`). A PR head that already carries a
 review is skipped unless the mention says `--full`. A mention whose processing fails
-counts against the budget and is given up after three attempts.
+counts against the budget and is given up after three attempts, or at once when it
+reached its cost limit. The bot then comments once on the PR that the request was not
+completed. A failed CI triage gets no comment, because its review stays queued.
 
 To process a mention again without a new comment, run the poll once with
 `--retry owner/repo#commentId`; on GitHub Actions, dispatch *Watch CiviCRM Core PRs*

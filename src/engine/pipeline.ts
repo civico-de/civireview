@@ -18,9 +18,12 @@ import { buildThreadReplyPrompt, type ThreadReplyInput } from '../prompts/thread
 import { buildTriagePrompt, type StagePromptPair } from '../prompts/triage.ts';
 import { buildVerifierPrompt } from '../prompts/verifier.ts';
 import { createStageLiveTools } from '../runners/live-prove.ts';
-import { estimateStageCostUsd, formatUsd, roundUsd } from '../runners/pricing.ts';
 import { createRunnerRegistry, runStage, type RunnerRegistry } from '../runners/registry.ts';
-import type { ExtraMcpServerConfig, StageImageInput, StageUsage } from '../runners/types.ts';
+import {
+  StageRefusedError,
+  type ExtraMcpServerConfig,
+  type StageImageInput,
+} from '../runners/types.ts';
 import {
   compareVerifiedFindings,
   computeFinalVerdict,
@@ -28,6 +31,7 @@ import {
   deduplicateVerifiedFindings,
   filterGroundedRelatedItems,
   mergeBlastRadius,
+  declinedPartsRow,
 } from './findings.ts';
 import {
   adoptReconciledStandards,
@@ -61,7 +65,7 @@ import {
   type VerifiedFinding,
 } from './schemas.ts';
 import { assertBudgetEnforceable, formatBudgetSkipNote, isOverBudget } from './budget.ts';
-import { formatStageTelemetry } from './telemetry.ts';
+import { accumulateUsage, formatStageTelemetry, formatTotalTelemetry } from './telemetry.ts';
 import { materializeHeadWorktree } from './worktree.ts';
 import {
   acceptedSkipReason,
@@ -112,71 +116,6 @@ export interface RunThreadReplyOptions {
   config: ResolvedCiviReviewConfig;
   cwd: string;
   registry?: RunnerRegistry;
-}
-
-function formatTotalTelemetry(totals: TokenUsageTotals, totalDurationMs: number): string {
-  const cacheWrite = totals.cacheWriteInputTokens ?? 0;
-  const cacheRead = totals.cachedInputTokens ?? 0;
-  const totalIn = totals.inputTokens + cacheWrite + cacheRead;
-  const hitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
-  const stages = totals.byStage?.length ?? 0;
-  const costStr =
-    totals.estimatedUsd !== undefined ? ` cost=${formatUsd(totals.estimatedUsd)}` : '';
-  return (
-    `[telemetry] total stages=${stages} dur=${(totalDurationMs / 1000).toFixed(1)}s` +
-    ` in=${totals.inputTokens.toLocaleString('en-US')}` +
-    ` cache_write=${cacheWrite.toLocaleString('en-US')}` +
-    ` cache_read=${cacheRead.toLocaleString('en-US')} (${hitPct}% hit)` +
-    ` out=${totals.outputTokens.toLocaleString('en-US')}${costStr}`
-  );
-}
-
-function accumulateUsage(
-  totals: TokenUsageTotals,
-  stage: string,
-  model: ModelSpec,
-  usage: StageUsage | undefined,
-  effort: EffortLevel,
-): { recorded: boolean; stageCost?: number } {
-  if (!usage) return { recorded: false };
-  totals.inputTokens += usage.inputTokens;
-  totals.outputTokens += usage.outputTokens;
-  totals.totalTokens += usage.totalTokens;
-  if (usage.cachedInputTokens !== undefined) {
-    totals.cachedInputTokens = (totals.cachedInputTokens ?? 0) + usage.cachedInputTokens;
-  }
-  if (usage.cacheWriteInputTokens !== undefined) {
-    totals.cacheWriteInputTokens =
-      (totals.cacheWriteInputTokens ?? 0) + usage.cacheWriteInputTokens;
-  }
-  const stageCost = estimateStageCostUsd(model, usage);
-  if (stageCost !== undefined) {
-    totals.estimatedUsd = roundUsd((totals.estimatedUsd ?? 0) + stageCost);
-  }
-  if (!totals.byStage) {
-    totals.byStage = [];
-  }
-  totals.byStage.push({
-    stage,
-    model,
-    effort,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    ...(usage.cachedInputTokens !== undefined
-      ? { cachedInputTokens: usage.cachedInputTokens }
-      : {}),
-    ...(usage.cacheWriteInputTokens !== undefined
-      ? { cacheWriteInputTokens: usage.cacheWriteInputTokens }
-      : {}),
-    totalTokens: usage.totalTokens,
-    ...(stageCost !== undefined ? { estimatedUsd: stageCost } : {}),
-    ...(usage.steps !== undefined ? { steps: usage.steps } : {}),
-    ...(usage.toolCalls !== undefined ? { toolCalls: usage.toolCalls } : {}),
-    ...(usage.toolUses?.length ? { toolUses: usage.toolUses } : {}),
-    ...(usage.stepUsage?.length ? { stepUsage: usage.stepUsage } : {}),
-    ...(usage.promptChars ? { promptChars: usage.promptChars } : {}),
-  });
-  return { recorded: true, stageCost };
 }
 
 function buildSpecialistPrompt(
@@ -512,6 +451,17 @@ async function executeReviewPipeline(
     notVerified.push(note);
     return true;
   };
+  // A stage the provider's content filter declined costs its part of the review, not the whole.
+  const unlessRefused = async <R>(what: string, run: () => Promise<R>): Promise<R | undefined> => {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof StageRefusedError)) throw error;
+      logger?.warn?.(`${what} skipped: ${error.message}`);
+      return undefined;
+    }
+  };
+  const declinedParts: string[] = [];
   const runSpecialist = async ({ lens, effort }: (typeof lensEfforts)[number]) => {
     const model = config.models.specialists[lens];
     const prompt = buildSpecialistPrompt(lens, bundle, triage);
@@ -551,8 +501,18 @@ async function executeReviewPipeline(
     if (skipForBudget(`Specialist lens(es) (${remaining})`)) {
       break;
     }
-    const results = await Promise.all(batch.map(runSpecialist));
-    for (const { effort, stageName, res } of results) {
+    const results = await Promise.all(
+      batch.map(async (entry) => ({
+        lens: entry.lens,
+        result: await unlessRefused(`specialist:${entry.lens}`, () => runSpecialist(entry)),
+      })),
+    );
+    for (const { lens, result } of results) {
+      if (!result) {
+        declinedParts.push(lens);
+        continue;
+      }
+      const { effort, stageName, res } = result;
       modelsUsed[stageName] = res.model;
       const specAcc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
       if (specAcc.recorded) {
@@ -573,6 +533,13 @@ async function executeReviewPipeline(
       standardsLists.push(res.output.standards);
       blastRadiusLists.push(res.output.blastRadius);
     }
+  }
+
+  if (declinedParts.length > 0 && standardsLists.length === 0) {
+    throw new StageRefusedError(
+      `No specialist finished; the provider content filter declined ${declinedParts.join(', ')}`,
+      false,
+    );
   }
 
   let standards = mergeStandards(standardsLists);
@@ -682,13 +649,16 @@ async function executeReviewPipeline(
         },
       });
 
-    const verifierOutput = await runVerifier(
-      'verifier',
-      'VerifierOutput',
-      verifierPrompt,
-      verifierEffort,
-      firstModel,
-    );
+    const askVerifier = () =>
+      runVerifier('verifier', 'VerifierOutput', verifierPrompt, verifierEffort, firstModel);
+    // Candidates need a verdict before they are posted; without any, the audit can be missed.
+    const audited =
+      candidates.length > 0 ? await askVerifier() : await unlessRefused('verifier', askVerifier);
+    if (!audited) {
+      declinedParts.push('final audit');
+    }
+    const verifierOutput =
+      audited ?? VerifierOutputSchema.parse({ verifiedFindings: [], notes: '' });
     standards = adoptReconciledStandards(standards, verifierOutput.reconciledStandards);
     rawVerified = await verdictsFor(
       candidates,
@@ -748,27 +718,33 @@ async function executeReviewPipeline(
         const live = liveFor(model, isUi ? options.browser?.mediaDir : undefined);
         const stageName = `specialist:${lead.lens}:followup-${round}`;
         if (skipForBudget(`Follow-up lead (${lead.lens})`)) break;
-        const res = await runStage(
-          {
-            stage: stageName,
-            model,
-            cwd,
-            systemPrompt: basePrompt.systemPrompt,
-            sharedPrefix,
-            userPrompt: `${basePrompt.userPrompt}${isUi ? liveUrlsNote : ''}${live.note}${followUpDirective}`,
-            schema: SpecialistOutputSchema,
-            schemaName: `SpecialistOutput_${lead.lens}_followup_${round}`,
-            mcpScope,
-            effort,
-            ...(isUi && browserImages.length > 0 ? { images: browserImages } : {}),
-            ...(isUi && extraMcpServers ? { extraMcpServers } : {}),
-            ...(live.stacks ? { liveStacks: live.stacks } : {}),
-            maxSteps: config.review.maxSteps,
-            maxOutputTokens,
-            timeoutMs: config.review.stageTimeoutMs,
-          },
-          registry,
-        );
+        const followUp = () =>
+          runStage(
+            {
+              stage: stageName,
+              model,
+              cwd,
+              systemPrompt: basePrompt.systemPrompt,
+              sharedPrefix,
+              userPrompt: `${basePrompt.userPrompt}${isUi ? liveUrlsNote : ''}${live.note}${followUpDirective}`,
+              schema: SpecialistOutputSchema,
+              schemaName: `SpecialistOutput_${lead.lens}_followup_${round}`,
+              mcpScope,
+              effort,
+              ...(isUi && browserImages.length > 0 ? { images: browserImages } : {}),
+              ...(isUi && extraMcpServers ? { extraMcpServers } : {}),
+              ...(live.stacks ? { liveStacks: live.stacks } : {}),
+              maxSteps: config.review.maxSteps,
+              maxOutputTokens,
+              timeoutMs: config.review.stageTimeoutMs,
+            },
+            registry,
+          );
+        const res = await unlessRefused(stageName, followUp);
+        if (!res) {
+          declinedParts.push(`${lead.lens} follow-up`);
+          continue;
+        }
         modelsUsed[stageName] = res.model;
         const acc = accumulateUsage(tokenTotals, stageName, res.model, res.usage, effort);
         if (acc.recorded) hasUsage = true;
@@ -813,21 +789,30 @@ async function executeReviewPipeline(
         blastRadius,
         confidenceThreshold: config.review.confidenceThreshold,
       });
-      const fuOutput = await runVerifier(
-        fuStageName,
-        `VerifierOutput_followup_${round}`,
-        fuVerifierPrompt,
-        fuVerifierEffort,
-      );
-      standards = adoptReconciledStandards(standards, fuOutput.reconciledStandards);
-      rawVerified.push(
-        ...(await verdictsFor(
+      const followUp = await unlessRefused(fuStageName, async () => {
+        const output = await runVerifier(
+          fuStageName,
+          `VerifierOutput_followup_${round}`,
+          fuVerifierPrompt,
+          fuVerifierEffort,
+        );
+        standards = adoptReconciledStandards(standards, output.reconciledStandards);
+        const verdicts = await verdictsFor(
           followUpCandidates,
-          fuOutput.verifiedFindings,
+          output.verifiedFindings,
           fuVerifierEffort,
           fuStageName,
-        )),
-      );
+        );
+        return { output, verdicts };
+      });
+      if (!followUp) {
+        declinedParts.push(
+          `verification of ${followUpCandidates.length} candidate finding(s) from a follow-up`,
+        );
+        break;
+      }
+      const fuOutput = followUp.output;
+      rawVerified.push(...followUp.verdicts);
       if (fuOutput.reconciledWalkthrough && fuOutput.reconciledWalkthrough.length > 0) {
         walkthrough = fuOutput.reconciledWalkthrough;
       }
@@ -889,6 +874,9 @@ async function executeReviewPipeline(
     threadResolutions,
     config.review.mentionUsers,
   );
+  if (declinedParts.length > 0) {
+    verificationMatrix = [...verificationMatrix, declinedPartsRow(declinedParts)];
+  }
   const verdict = computeFinalVerdict(survivingFindings, verificationMatrix, triage.prKind);
   const { score, rationale: scoreRationale } = computeConfidenceScore({
     verdict,
