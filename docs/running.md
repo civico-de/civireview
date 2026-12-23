@@ -277,6 +277,14 @@ counts the reservation against the budget. A manual
 preview uses the same budget because it runs the models. Trigger previews and live
 polls through the poll workflow on the default branch.
 
+Set the repository variable `CIVIREVIEW_ALERT_ISSUE` to the number of an issue in the
+workflow's repository to hear about lost reviews. The poll comments there, and reopens
+the issue if needed, when a mention is given up or a worker ends without a receipt.
+`CIVIREVIEW_ALERT_MENTION` names the login to mention, without `@`. A failed attempt that
+is tried again and a provider replaced by its fallback do not alert. Every failed attempt
+shows its stage and reason as an annotation on the worker run. In a public repository
+the comments are public, like the run logs.
+
 [`scripts/external-cron-trigger.sh`](../scripts/external-cron-trigger.sh)
 dispatches the workflow from an external scheduler for faster pickup: every minute it
 reads the repository's newest comments and starts the workflow when one on a pull request

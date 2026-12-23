@@ -6,6 +6,7 @@ import {
   saveSeenState,
   type SeenState,
 } from '../src/github/watcher-auth.ts';
+import { plainReason } from './watch-alerts.ts';
 
 const target = z.object({
   repoFullName: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
@@ -78,6 +79,7 @@ export function prepareWorkerState(
 const resultSchema = z.object({
   estimatedUsd: z.number().finite().nonnegative(),
   drained: z.boolean(),
+  failure: z.object({ reason: z.string(), givenUp: z.boolean() }).optional(),
   runs: z.array(
     z
       .object({
@@ -93,7 +95,7 @@ const resultSchema = z.object({
 });
 
 export function makeWorkerReceipt(state: SeenState, item: Target, rawResult: unknown) {
-  const { estimatedUsd, runs, drained } = resultSchema.parse(rawResult);
+  const { estimatedUsd, runs, drained, failure } = resultSchema.parse(rawResult);
   if (
     runs.some(
       (run) =>
@@ -104,7 +106,13 @@ export function makeWorkerReceipt(state: SeenState, item: Target, rawResult: unk
   ) {
     throw new Error('Worker result contains a run for a different request');
   }
-  return { usd: estimatedUsd, drained, runs, state: projectWorkerState(state, item) };
+  return {
+    usd: estimatedUsd,
+    drained,
+    runs,
+    state: projectWorkerState(state, item),
+    ...(failure && { failure }),
+  };
 }
 
 function required(name: string) {
@@ -126,6 +134,11 @@ if (import.meta.main) {
       const result = JSON.parse(readFileSync(required('RESULT_PATH'), 'utf8'));
       const receipt = makeWorkerReceipt(state, item, result);
       writeFileSync(required('RECEIPT_PATH'), JSON.stringify(receipt));
+      if (receipt.failure) {
+        const { reason, givenUp } = receipt.failure;
+        const title = givenUp ? 'Review given up' : 'Review attempt failed';
+        console.log(`::error title=${title}::${plainReason(reason).replace(/%/g, '%25')}`);
+      }
       break;
     }
     default:

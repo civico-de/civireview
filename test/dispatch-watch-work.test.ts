@@ -9,6 +9,7 @@ import {
   remoteReservations,
   type Ledger,
 } from '../scripts/dispatch-watch-work.ts';
+import { type WatchAlert } from '../scripts/watch-alerts.ts';
 import { makeWorkerReceipt } from '../scripts/watch-worker-state.ts';
 import {
   type SeenState,
@@ -49,6 +50,24 @@ function history(item: WatchWorkItem, estimatedUsd: number): WatcherRunRecord {
 }
 function remote(entry: Ledger[number], status = 'completed') {
   return { id: 123, display_title: 'watch-pr:' + entry.id, created_at: at, updated_at: at, status };
+}
+
+async function alertsFor(
+  failure: { reason: string; givenUp: boolean } | undefined,
+  { lost = false, dryRun = false } = {},
+) {
+  const item = work(1);
+  const leases = allocate(initial(), [], [item], limits, now, dryRun);
+  const alerts: WatchAlert[] = [];
+  const receipt = makeWorkerReceipt(initial(), item, {
+    drained: true,
+    runs: [],
+    estimatedUsd: 0,
+    failure,
+  });
+  const get = async () => (lost ? undefined : receipt);
+  await reconcile(initial(), leases, now, [remote(leases[0]!)], get, alerts);
+  return alerts.map((alert) => [alert.key, alert.reason]);
 }
 
 describe('PR worker dispatcher', () => {
@@ -182,6 +201,17 @@ describe('PR worker dispatcher', () => {
     expect(state.seenCommentKeys).toEqual([]);
     expect(summarizeRunBudget(state.recentRuns!, now).usdToday).toBe(2);
   });
+
+  test('only a given-up mention or a lost worker raises an alert', async () => {
+    const reason = 'verifier: The operation timed out.';
+    expect(await alertsFor(undefined)).toEqual([]);
+    expect(await alertsFor({ reason, givenUp: false })).toEqual([]);
+    expect(await alertsFor({ reason, givenUp: true })).toEqual([['run-123', reason]]);
+    expect(await alertsFor({ reason, givenUp: true }, { dryRun: true })).toEqual([]);
+    expect(await alertsFor(undefined, { lost: true })).toEqual([
+      ['lost-civicrm/civicrm-core#100', 'The worker ended without a receipt.'],
+    ]);
+  });
 });
 
 test('separate workflow invocations reserve before send, recover a dropped cache and charge each receipt once', () => {
@@ -199,6 +229,7 @@ test('separate workflow invocations reserve before send, recover a dropped cache
     MAX_PER_HOUR: '4',
     REVIEW_BUDGET_USD: '2',
     WORKER_SETTINGS: JSON.stringify({ dryRun: false }),
+    ALERT_ISSUE: '5',
   };
   const run = (mode: string) => execFileSync(process.execPath, [script, mode], { cwd: dir, env });
   const a = work(7),
@@ -211,10 +242,18 @@ test('separate workflow invocations reserve before send, recover a dropped cache
     writeFileSync(
       join(dir, 'gh'),
       `#!${process.execPath}
-import {readFileSync,writeFileSync,copyFileSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,copyFileSync} from 'node:fs';
 const args=process.argv.slice(2);
 if(args.includes('--jq') && args.includes('--slurp')) throw Error('Unsupported flags');
-if(args.includes('POST')){
+if(args.some(s=>s.includes('/issues/5'))){
+ if(!existsSync('issue.json'))throw Error('HTTP 503');
+ const comments=JSON.parse(readFileSync('issue.json','utf8'));
+ if(args.includes('--paginate'))console.log(JSON.stringify([comments]));
+ else if(args.includes('POST')){
+  comments.push({...JSON.parse(readFileSync(0,'utf8')),user:{login:'github-actions[bot]'}});
+  writeFileSync('issue.json',JSON.stringify(comments));
+ }else console.log(JSON.stringify({state:'open'}));
+}else if(args.includes('POST')){
  const body=JSON.parse(readFileSync(0,'utf8'));
  const {work_id}=body.inputs;
  const leases=JSON.parse(readFileSync('.civireview-state/dispatch.json','utf8')).pending;
@@ -255,13 +294,22 @@ if(args.includes('POST')){
         drained: true,
         runs: [{ ...history(a, 0.42), at: new Date().toISOString() }],
         estimatedUsd: 0.42,
+        failure: { reason: 'verifier: The operation timed out.', givenUp: true },
       }),
     );
+    // The alert survives polls on which GitHub does not take it, then is posted once.
+    run('reconcile');
+    plan([work(9)]);
+    run('prepare');
+    expect(read(join(stateDir, 'dispatch.json')).alerts).toHaveLength(1);
+    write(join(dir, 'issue.json'), []);
     run('reconcile');
     run('reconcile');
+    expect(read(join(dir, 'issue.json'))).toHaveLength(1);
+    expect(read(join(stateDir, 'dispatch.json')).alerts).toEqual([]);
     expect(read(join(stateDir, 'seen.json')).recentRuns).toHaveLength(1);
     expect(read(join(stateDir, 'seen.json')).seenCommentKeys).toEqual([key]);
-    expect(read(join(stateDir, 'dispatch.json')).pending).toHaveLength(1);
+    expect(read(join(stateDir, 'dispatch.json')).pending).toHaveLength(2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

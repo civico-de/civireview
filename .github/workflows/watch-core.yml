@@ -45,6 +45,7 @@ on:
 permissions:
   contents: read
   actions: write
+  issues: write
 
 concurrency:
   group: civireview-watch-civicrm-core
@@ -99,6 +100,8 @@ jobs:
       - name: Reconcile completed workers
         env:
           GH_TOKEN: ${{ github.token }}
+          ALERT_ISSUE: ${{ vars.CIVIREVIEW_ALERT_ISSUE }}
+          ALERT_MENTION: ${{ vars.CIVIREVIEW_ALERT_MENTION }}
         run: |
           mkdir -p .civireview-state
           bun scripts/dispatch-watch-work.ts reconcile

@@ -51,6 +51,7 @@ export function workerOutcome(
   state: SeenState,
   start: number,
   seen: Set<string>,
+  failure?: { reason: string; givenUp: boolean },
 ) {
   const key = makeCommentKey(workItem.repoFullName, workItem.commentId);
   const runs = state.recentRuns?.slice(start) ?? [];
@@ -61,6 +62,7 @@ export function workerOutcome(
     estimatedUsd: runs.reduce((sum, run) => sum + (run.estimatedUsd ?? 0), 0),
     drained: seen.has(key) || !state.ciQueue?.[key],
     failedAttempts: state.failedAttempts?.[key] ?? 0,
+    ...(failure && { failure }),
     ciActions: Object.fromEntries(
       Object.entries(state.ciActions ?? {}).filter(([k]) => k.startsWith(prefix)),
     ),

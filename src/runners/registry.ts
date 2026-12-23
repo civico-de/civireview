@@ -111,12 +111,31 @@ export function createRunnerRegistry(
   return registry;
 }
 
+const failedStages = new WeakMap<Error, string>();
+
+/** The stage whose model call threw `error`; provider errors and timeouts do not name it. */
+export function failedStage(error: unknown): string | undefined {
+  return error instanceof Error ? failedStages.get(error) : undefined;
+}
+
 /**
  * Dispatches a stage execution to the runner registered for `req.model`'s provider.
  */
 export async function runStage<T>(
   req: StageRequest<T>,
   registry: RunnerRegistry = createRunnerRegistry(),
+): Promise<StageResult<T>> {
+  try {
+    return await runWithFallbacks(req, registry);
+  } catch (error) {
+    if (error instanceof Error) failedStages.set(error, req.stage);
+    throw error;
+  }
+}
+
+async function runWithFallbacks<T>(
+  req: StageRequest<T>,
+  registry: RunnerRegistry,
 ): Promise<StageResult<T>> {
   const fallbacks = modelFallbacks(req.model);
   const started = Date.now();

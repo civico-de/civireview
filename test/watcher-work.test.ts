@@ -2,7 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { z } from 'zod';
 import { loadConfig } from '../src/config/loader.ts';
+import { createRunnerRegistry, runStage } from '../src/runners/registry.ts';
 import {
   loadSeenState,
   runWatcherOnce,
@@ -214,4 +216,43 @@ test('a worker failure returns its accounting entry and preserves the request fo
     processedCount: 0,
   });
   expect(result.runs).toHaveLength(1);
+});
+
+test('a worker reports why its attempt failed and when it gave the mention up', async () => {
+  const s = setup();
+  const provider = {
+    providers: ['anthropic' as const],
+    run: async () => {
+      throw new Error('The operation timed out.');
+    },
+  };
+  const options = {
+    ...s.options,
+    statePath: s.worker,
+    workItem: s.workItem,
+    onProcessMention: async () => {
+      await runStage(
+        {
+          stage: 'verifier',
+          model: 'anthropic:claude-sonnet-5-5',
+          cwd: s.options.repoRoot,
+          systemPrompt: '',
+          userPrompt: '',
+          schema: z.object({}),
+        },
+        createRunnerRegistry({ anthropic: provider }),
+      );
+    },
+  };
+  const failures = [];
+  for (let attempt = 0; attempt < 3; attempt++)
+    failures.push(summarizeWatchPass(await runWatcherOnce(options)).failure);
+  const reason = 'verifier: The operation timed out.';
+  expect(failures).toEqual([
+    { reason, givenUp: false },
+    { reason, givenUp: false },
+    { reason, givenUp: true },
+  ]);
+  const later = summarizeWatchPass(await runWatcherOnce(options));
+  expect(later.failure).toBeUndefined();
 });

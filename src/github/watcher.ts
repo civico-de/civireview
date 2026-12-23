@@ -29,6 +29,7 @@ import {
 } from './ci-comment.ts';
 import { triageCiFailure } from './ci-triage.ts';
 import { collectEvidence, CiHeadChangedError } from '../evidence/collector.ts';
+import { failedStage } from '../runners/registry.ts';
 import { savePreviousReview } from '../evidence/previous-review.ts';
 import { REVIEW_FORMAT } from './formatter.ts';
 import { saveReviewJson } from './rerender.ts';
@@ -308,6 +309,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     );
   }
   const runsBefore = state.recentRuns.length;
+  let failure: { reason: string; givenUp: boolean } | undefined;
   const work: WatchWorkItem[] = [];
   const seenKeys = new Set(state.seenCommentKeys);
   const orgMembershipCache = new Map<string, boolean>();
@@ -799,8 +801,10 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
       }
       // Count the attempt against the rate/budget caps (the models may already have run) and
       // keep going, so one failing mention neither loops forever nor blocks the others.
-      const message = err instanceof Error ? err.message : String(err);
+      const stage = failedStage(err);
+      const message = `${stage ? `${stage}: ` : ''}${err instanceof Error ? err.message : String(err)}`;
       failed.push(mention);
+      failure = { reason: message, givenUp: false };
       const attempts = (state.failedAttempts?.[key] ?? 0) + 1;
       // A review over its budget would spend the same again on every retry.
       const overBudget = err instanceof BudgetExceededError;
@@ -838,6 +842,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           delete state.failedAttempts[key];
         }
         saveSeenState(statePath, state, nowFn());
+        failure.givenUp = givenUp;
         if (givenUp) {
           try {
             await octokit.rest.issues.createComment({
@@ -919,7 +924,7 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
     hadQueuedCi,
     work,
     ...(options.workItem && {
-      outcome: workerOutcome(options.workItem, state, runsBefore, seenKeys),
+      outcome: workerOutcome(options.workItem, state, runsBefore, seenKeys, failure),
     }),
     failed,
     ...(notifications ? { notifications } : {}),

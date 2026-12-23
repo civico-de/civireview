@@ -21,6 +21,7 @@ import {
   type SeenState,
   type WatcherRunRecord,
 } from '../src/github/watcher-auth.ts';
+import { alertSchema, postAlerts, type WatchAlert } from './watch-alerts.ts';
 import { projectWorkerState, makeWorkerReceipt } from './watch-worker-state.ts';
 
 import { workItemSchema as work, type WatchWorkItem as Work } from '../src/github/watch-work.ts';
@@ -154,7 +155,13 @@ export async function reconcile(
   now: number,
   runs: RemoteRun[],
   getReceipt: (run: RemoteRun, id: string) => Promise<Receipt | undefined>,
+  alerts: WatchAlert[] = [],
 ): Promise<Ledger> {
+  const alert = (entry: Lease, run: RemoteRun, key: string, reason: string) => {
+    if (entry.id.startsWith('preview~') || alerts.some((known) => known.key === key)) return;
+    const { repoFullName, prNumber } = entry.item;
+    alerts.push({ key, repoFullName, prNumber, runId: run.id, reason });
+  };
   const byName = new Map(runs.map((run) => [run.display_title, run]));
   const active: Ledger = [];
   for (const entry of ledger) {
@@ -170,8 +177,10 @@ export async function reconcile(
     }
     try {
       const receipt = await getReceipt(run, entry.id);
-      if (receipt) applyReceipt(state, entry, receipt);
-      else {
+      if (receipt) {
+        applyReceipt(state, entry, receipt);
+        if (receipt.failure?.givenUp) alert(entry, run, `run-${run.id}`, receipt.failure.reason);
+      } else {
         console.warn(
           'Missing worker receipt for ' +
             prKey(entry.item) +
@@ -179,6 +188,9 @@ export async function reconcile(
             entry.reservedUsd,
         );
         chargeMissing(state, entry, run.updated_at);
+        // Such a mention is dispatched again, so one alert covers all its lost runs.
+        const mention = makeCommentKey(entry.item.repoFullName, entry.item.commentId);
+        alert(entry, run, `lost-${mention}`, 'The worker ended without a receipt.');
       }
     } catch {
       console.warn(
@@ -316,8 +328,16 @@ async function main(mode: string | undefined) {
     ref = env('GITHUB_REF_NAME');
   const now = Date.now();
   const state = loadSeenState(seenPath);
-  const { pending: ledger, settled } = z
-    .object({ pending: z.array(lease), settled: z.record(z.string(), z.iso.datetime()) })
+  const {
+    pending: ledger,
+    settled,
+    alerts,
+  } = z
+    .object({
+      pending: z.array(lease),
+      settled: z.record(z.string(), z.iso.datetime()),
+      alerts: z.array(alertSchema).default([]),
+    })
     .parse(existsSync(ledgerPath) ? json(ledgerPath) : { pending: [], settled: {} });
 
   if (mode === 'reconcile') {
@@ -330,9 +350,26 @@ async function main(mode: string | undefined) {
     );
     const recovered = remoteReservations(recent).filter((e) => !known.has(e.id) && !settled[e.id]);
     const leases = [...ledger, ...recovered];
-    const live = await reconcile(state, leases, now, runs, (run, id) =>
-      fetchReceipt(repo, run, id),
+    const live = await reconcile(
+      state,
+      leases,
+      now,
+      runs,
+      (run, id) => fetchReceipt(repo, run, id),
+      alerts,
     );
+    const issue = process.env.ALERT_ISSUE;
+    const unposted = issue
+      ? postAlerts(
+          alerts,
+          {
+            repo,
+            issue: z.coerce.number().int().positive().parse(issue),
+            mention: process.env.ALERT_MENTION,
+          },
+          gh,
+        )
+      : [];
     const ids = new Set(leases.map((entry) => 'watch-pr:' + entry.id));
     for (const entry of live) ids.delete('watch-pr:' + entry.id);
     const completed = runs.filter(
@@ -344,7 +381,7 @@ async function main(mode: string | undefined) {
       if (Date.parse(at) < now - 49 * hour) delete settled[id];
     if (completed.length) saveSeenState(seenPath, state, now);
     if (existsSync(ledgerPath) || live.length || completed.length)
-      atomicWrite(ledgerPath, { pending: live, settled });
+      atomicWrite(ledgerPath, { pending: live, settled, alerts: unposted });
     return;
   }
   const settings: Settings = z
@@ -369,7 +406,7 @@ async function main(mode: string | undefined) {
       settings.dryRun,
     );
     if (reservations.length)
-      atomicWrite(ledgerPath, { pending: [...ledger, ...reservations], settled });
+      atomicWrite(ledgerPath, { pending: [...ledger, ...reservations], settled, alerts });
     atomicWrite(paths.batch, reservations);
     const waiting = Boolean(
       ledger.length ||

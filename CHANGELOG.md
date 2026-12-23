@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Lost reviews are reported on one issue**: with the repository variable `CIVIREVIEW_ALERT_ISSUE` the poll comments on that issue when a mention is given up or a worker ends without a receipt, and mentions `CIVIREVIEW_ALERT_MENTION`. The poll job needs `issues: write` for it.
+- **A failed attempt names its stage and reason**: the watcher's warning starts with the stage that failed, and the worker run shows both as an error annotation.
+
 ### Changed
 
 - **A declined stage no longer discards the review**: when OpenAI's content filter declines a specialist, the review is posted without that part. The same goes for a declined follow-up check or final audit. The matrix row *Code review* names what is missing, the score is at most 3/5 and a review without findings reads *Not verified*. The review still fails when triage, every specialist or the verifier of open candidates is declined.
