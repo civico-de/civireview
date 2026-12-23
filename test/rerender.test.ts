@@ -76,6 +76,20 @@ const oldInline = (body = 'old inline body', reviewId = 10) => ({
   body,
 });
 
+function twins() {
+  const s = saved();
+  const inline = s.review.findings.find((f) => f.path === 'CRM/Contact/BAO/Contact.php')!;
+  s.review.findings.push({ ...inline, id: `${inline.id}-twin`, title: 'Twin' });
+  const { inlineComments } = formatReviewMarkdown(s.review, s.bundle, s.render);
+  const bodies = inlineComments.map((c) => c.body);
+  expect(bodies).toHaveLength(2);
+  return { s, bodies };
+}
+const secondInline = (body: string) => ({ ...oldInline(body), id: 21, node_id: 'PRRC_21' });
+
+const headingOf = (s: SavedReview) =>
+  formatReviewMarkdown(s.review, s.bundle, s.render).inlineComments[0]!.body.split('\n')[0]!;
+
 describe('rerender', () => {
   test('updates the matching review and its inline comment through GraphQL', async () => {
     const { octokit, writes } = mockOctokit(
@@ -198,13 +212,79 @@ describe('rerender', () => {
     expect(writes).toEqual([]);
   });
 
-  test('two saved findings on one line stop the plan', async () => {
-    const s = saved();
-    const inline = s.review.findings.find((f) => f.path === 'CRM/Contact/BAO/Contact.php')!;
-    s.review.findings.push({ ...inline, id: `${inline.id}-twin`, title: 'Twin' });
-    const { octokit, writes } = mockOctokit([oldReview()], [oldInline()]);
-    await expect(planRerender(s, octokit)).rejects.toThrow('share a line');
-    expect(writes).toEqual([]);
+  describe('a file renamed after the review', () => {
+    const PATH = 'CRM/Contact/BAO/Contact.php';
+
+    test.each(['CRM/Contact/Renamed.php', 'CRM/Other.php'])(
+      'its comment is found at %s by lines and heading',
+      async (path) => {
+        const s = saved();
+        const file = s.bundle.diffFiles.find((f) => f.path === PATH)!;
+        s.bundle.diffFiles.push({ ...file, path: 'CRM/Other.php' });
+        const moved = { ...oldInline(`${headingOf(s)}\n\nold text`), path };
+        const plan = await planRerender(s, mockOctokit([oldReview()], [moved]).octokit);
+        expect(plan.comments.map((c) => c.id)).toEqual([20]);
+
+        const elsewhere = mockOctokit([oldReview()], [{ ...moved, line: 12 }]).octokit;
+        await expect(planRerender(s, elsewhere)).rejects.toThrow(`posted ${path}:12:RIGHT`);
+      },
+    );
+
+    test('another finding on the same lines of another file is not taken for it', async () => {
+      const other = { ...oldInline('**[HIGH | PROVEN] Another finding**'), path: 'CRM/Other.php' };
+      const { octokit, writes } = mockOctokit([oldReview()], [other]);
+      await expect(planRerender(saved(), octokit)).rejects.toThrow('posted CRM/Other.php:11:RIGHT');
+      expect(writes).toEqual([]);
+    });
+
+    test('two files it could have been stop the plan', async () => {
+      const s = saved();
+      const inline = s.review.findings.find((f) => f.path === PATH)!;
+      const file = s.bundle.diffFiles.find((f) => f.path === PATH)!;
+      s.bundle.diffFiles.push({ ...file, path: 'CRM/Other.php' });
+      s.review.findings.push({ ...inline, id: 'other', path: 'CRM/Other.php' });
+      const moved = { ...oldInline(headingOf(s)), id: 21, path: 'CRM/Contact/Renamed.php' };
+      const { octokit } = mockOctokit([oldReview()], [oldInline(), moved]);
+      await expect(planRerender(s, octokit)).rejects.toThrow('posted CRM/Contact/Renamed.php:11');
+    });
+  });
+
+  describe('two findings on one position', () => {
+    test('unchanged bodies match in any order', async () => {
+      const { s, bodies } = twins();
+      const { octokit } = mockOctokit(
+        [oldReview()],
+        [oldInline(bodies[1]), secondInline(bodies[0]!)],
+      );
+      const plan = await planRerender(s, octokit);
+      expect(plan.unchangedComments).toBe(2);
+      expect(plan.comments).toEqual([]);
+    });
+
+    test('one changed body goes to the comment that is left', async () => {
+      const { s, bodies } = twins();
+      const { octokit } = mockOctokit([oldReview()], [oldInline(bodies[1]), secondInline('old')]);
+      const plan = await planRerender(s, octokit);
+      expect(plan.comments.map((c) => [c.id, c.body])).toEqual([[21, bodies[0]!]]);
+    });
+
+    test('changed bodies follow the posting order', async () => {
+      const { s, bodies } = twins();
+      const { octokit } = mockOctokit([oldReview()], [secondInline('old b'), oldInline('old a')]);
+      const plan = await planRerender(s, octokit);
+      expect(plan.comments.map((c) => [c.id, c.body])).toEqual([
+        [20, bodies[0]!],
+        [21, bodies[1]!],
+      ]);
+    });
+
+    test('a missing or an extra comment stops the plan', async () => {
+      const key = 'CRM/Contact/BAO/Contact.php:11:RIGHT';
+      const one = mockOctokit([oldReview()], [oldInline()]).octokit;
+      await expect(planRerender(twins().s, one)).rejects.toThrow(`: new ${key}.`);
+      const two = mockOctokit([oldReview()], [oldInline(), secondInline('old')]).octokit;
+      await expect(planRerender(saved(), two)).rejects.toThrow(`: posted ${key}.`);
+    });
   });
 
   test('a saved directory names every missing file', () => {

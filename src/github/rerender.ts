@@ -136,6 +136,15 @@ const UPDATE_COMMENT_MUTATION = `mutation ($id: ID!, $body: String!) {
 const commentKey = (c: { path: string; line: number; start_line?: number; side: string }) =>
   `${c.path}:${c.start_line ? `${c.start_line}-` : ''}${c.line}:${c.side}`;
 
+const heading = (body: string) => body.split('\n', 1)[0];
+
+/** The positions `of` holds more comments at than `than`, once per extra comment. */
+function surplus(label: string, of: Map<string, unknown[]>, than: Map<string, unknown[]>) {
+  return [...of].flatMap(([key, { length }]) =>
+    Array<string>(Math.max(0, length - (than.get(key)?.length ?? 0))).fill(`${label} ${key}`),
+  );
+}
+
 /**
  * Renders a saved review in the current layout and matches it to the posted review (by
  * head SHA and trigger comment) and its inline comments (by path, line and side). Any
@@ -195,36 +204,48 @@ export async function planRerender(
     ? appendFallbackCommentsToSummary(formatted.summaryBody, formatted.inlineComments)
     : formatted.summaryBody;
 
-  const byKey = new Map<string, (typeof posted)[number]>();
-  for (const c of posted) {
+  const postedByKey = Map.groupBy(posted, (c) => {
     // The review's own position; `line` moves with later commits.
     const line = c.original_line ?? c.line;
     if (line == null) throw new Error(`Inline comment ${c.id} has no line; cannot match it.`);
     const start = c.original_start_line ?? c.start_line ?? undefined;
-    byKey.set(commentKey({ path: c.path, line, start_line: start, side: c.side ?? 'RIGHT' }), c);
-  }
-  const wantedKeys = new Set(wanted.map(commentKey));
-  if (wantedKeys.size !== wanted.length) {
-    throw new Error(
-      `Two saved inline findings of review ${target.id} share a line; cannot match them.`,
+    const key = (path: string) =>
+      commentKey({ path, line, start_line: start, side: c.side ?? 'RIGHT' });
+    if (wanted.some((w) => commentKey(w) === key(c.path))) return key(c.path);
+    // GitHub moves a comment along when a later commit renames its file; its heading tells.
+    const renamed = new Set(
+      wanted
+        .filter((w) => commentKey(w) === key(w.path) && heading(w.body) === heading(c.body))
+        .map((w) => w.path),
     );
-  }
+    return key(renamed.size === 1 ? [...renamed][0]! : c.path);
+  });
+  const wantedByKey = Map.groupBy(wanted, commentKey);
   const unmatched = [
-    ...wanted.filter((w) => !byKey.has(commentKey(w))).map((w) => `new ${commentKey(w)}`),
-    ...[...byKey.keys()].filter((k) => !wantedKeys.has(k)).map((k) => `posted ${k}`),
+    ...surplus('new', wantedByKey, postedByKey),
+    ...surplus('posted', postedByKey, wantedByKey),
   ];
-  if (unmatched.length > 0 || byKey.size !== posted.length) {
+  if (unmatched.length > 0) {
     throw new Error(
-      `Inline comments of review ${target.id} do not match the saved review: ${unmatched.join(', ') || 'two comments share a line'}.`,
+      `Inline comments of review ${target.id} do not match the saved review: ${unmatched.join(', ')}.`,
     );
   }
 
   const comments: RerenderPlan['comments'] = [];
   let unchangedComments = 0;
-  for (const w of wanted) {
-    const c = byKey.get(commentKey(w))!;
-    if (c.body === w.body) unchangedComments++;
-    else comments.push({ id: c.id, nodeId: c.node_id, path: w.path, line: w.line, body: w.body });
+  for (const [key, group] of wantedByKey) {
+    // Findings can share a position: pair equal bodies first, the rest in posting order.
+    const open = postedByKey.get(key)!.toSorted((a, b) => a.id - b.id);
+    const changed = group.filter((w) => {
+      const same = open.findIndex((c) => c.body === w.body);
+      if (same >= 0) open.splice(same, 1);
+      return same < 0;
+    });
+    unchangedComments += group.length - changed.length;
+    changed.forEach((w, index) => {
+      const c = open[index]!;
+      comments.push({ id: c.id, nodeId: c.node_id, path: w.path, line: w.line, body: w.body });
+    });
   }
   return {
     reviewId: target.id,

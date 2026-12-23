@@ -252,8 +252,10 @@ published.
 `civireview rerender <dir>` renders such a directory in the current layout and prints
 the result; with `--apply` it replaces the posted review's body and its inline
 comments. It finds the posted review by head SHA and trigger comment and the inline
-comments by path, line and side, and stops before writing anything when one of them
-does not match. A review collapsed under a later one is left alone. The update needs
+comments by path, line and side (several at one position by equal text, then in posting
+order), and stops before writing anything when one of them does not match. A file
+renamed since the review is recognised by the lines and heading of its comment. A review
+collapsed under a later one is left alone. The update needs
 the token of the account that posted the review, so for the watcher's reviews run
 [`.github/workflows/rerender.yml`](../.github/workflows/rerender.yml) with the PR worker
 run's id and the directory name; it prints the new body unless `apply` is ticked.

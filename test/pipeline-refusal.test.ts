@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test';
 import { loadConfig } from '../src/config/loader.ts';
+import { declinedPartsRow } from '../src/engine/findings.ts';
 import { runReviewPipeline } from '../src/engine/pipeline.ts';
+import { formatReviewMarkdown } from '../src/github/formatter.ts';
 import { createRunnerRegistry } from '../src/runners/registry.ts';
 import { StageRefusedError, type StageRunner } from '../src/runners/types.ts';
 import { makeBundle, SAMPLE_PATCH } from './helpers/bundle.ts';
+import { makeSampleBundle, makeSampleReview } from './helpers/review-fixtures.ts';
 
 const finding = {
   id: 'COR-1',
@@ -118,4 +121,21 @@ test('fails when triage or every specialist is declined', async () => {
   await expect(
     review(['specialist:correctness', 'specialist:security', 'specialist:tests']),
   ).rejects.toThrow('No specialist finished');
+});
+
+test('the posted review names a missing part, not a runtime check that ran', () => {
+  const sample = makeSampleReview();
+  const ran = sample.verificationMatrix.filter((row) => row.status !== 'NOT_VERIFIED');
+  const { summaryBody } = formatReviewMarkdown(
+    {
+      ...sample,
+      findings: [],
+      verdict: 'NOT_VERIFIED',
+      verificationMatrix: [...ran, declinedPartsRow(['security'])],
+    },
+    makeSampleBundle(),
+  );
+  expect(summaryBody).toContain(
+    'No findings above the confidence gate, but part of the code was not reviewed.',
+  );
 });

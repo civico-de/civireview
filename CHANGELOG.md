@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every given-up mention gets a comment**: the bot says once on the PR that the request was not completed, whatever the error. Only a broken A/B harness used to be reported. A failed CI triage stays silent, because its review is still queued.
 - **Outdated threads on civicrm-core are resolved through `/resolve-outdated`**: when the posting account may not resolve its earlier review threads, it comments `/resolve-outdated` on the PR once, and civicrm-core's PR commands resolve the account's own outdated threads. Other repositories, or a failed comment, keep the fallback of folding the threads' first comments.
 
+### Fixed
+
+- **`rerender` handles findings on the same lines**: two inline comments at one position stopped the update, so the link to the browser evidence was missing and the PR worker failed after it had posted the review. Comments on a file renamed after the review are found again too.
+
 ## [0.9.0] - 2026-12-12
 
 ### Changed

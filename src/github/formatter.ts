@@ -2,7 +2,12 @@ import { probeCommand } from '../evidence/ab/probe-command.ts';
 import { replayScript } from '../evidence/ab/replay.ts';
 import { shellQuote } from '../evidence/ab/test-targets.ts';
 import { browserMediaLink } from './browser-media-link.ts';
-import { isConfirmedFinding, standaloneRan, unverifiedRuntimeChecks } from '../engine/findings.ts';
+import {
+  hasUnreviewedPart,
+  isConfirmedFinding,
+  standaloneRan,
+  unverifiedRuntimeChecks,
+} from '../engine/findings.ts';
 import { mapFindingsToDiff, type MappedInlineFinding } from '../engine/line-mapper.ts';
 import { buildShortSummary, computeConfidenceScore } from '../engine/pipeline.ts';
 import { formatUsd } from '../runners/pricing.ts';
@@ -519,10 +524,19 @@ export function formatReviewMarkdown(
   }
   if (actionItems.length + questions.length === 0) {
     const unverified = unverifiedRuntimeChecks(review.verificationMatrix, review.prKind);
-    sections.push(
+    const gaps =
       review.verdict === 'NOT_VERIFIED'
-        ? `No findings above the confidence gate, but no runtime check gave a result (${unverified.map(checkLabel).join(', ')}).`
-        : 'No findings above the confidence gate.',
+        ? [
+            ...(hasUnreviewedPart(review.verificationMatrix)
+              ? ['part of the code was not reviewed']
+              : []),
+            ...(unverified.length > 0
+              ? [`no runtime check gave a result (${unverified.map(checkLabel).join(', ')})`]
+              : []),
+          ]
+        : [];
+    sections.push(
+      `No findings above the confidence gate${gaps.length > 0 ? `, but ${gaps.join(' and ')}` : ''}.`,
     );
   }
   const checks = checksLine(review.verificationMatrix);
