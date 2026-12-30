@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Related pull requests refresh after a force push. GitLab searches use the same request headers as issue lookups and exclude issues already linked by another URL.
+- Long prompts travel on standard input, and long-context pricing applies separately to each request. Repository search also handles a single file when ripgrep is unavailable.
+- A stale worker cache can no longer lower the failure count reported by the coordinator.
 - **`rerender` handles findings on the same lines**: two inline comments at one position stopped the update, so the link to the browser evidence was missing and the PR worker failed after it had posted the review. Comments on a file renamed after the review are found again too.
 
 ## [0.9.0] - 2026-12-12
