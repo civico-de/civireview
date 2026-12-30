@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
 ### Added
 
 - **Lost reviews are reported on one issue**: with the repository variable `CIVIREVIEW_ALERT_ISSUE` the poll comments on that issue when a mention is given up or a worker ends without a receipt, and mentions `CIVIREVIEW_ALERT_MENTION`. The poll job needs `issues: write` for it.
