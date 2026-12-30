@@ -151,8 +151,10 @@ describe('related open PRs & GitLab issue discovery', () => {
   });
 
   test('collectRelatedGitLabIssues queries lab.civicrm.org and excludes already-linked issues', async () => {
-    const mockFetch = (async () =>
-      new Response(
+    const userAgents: (string | null)[] = [];
+    const mockFetch = (async (_url: string, init?: RequestInit) => {
+      userAgents.push(new Headers(init?.headers).get('User-Agent'));
+      return new Response(
         JSON.stringify([
           {
             iid: 6900,
@@ -174,7 +176,8 @@ describe('related open PRs & GitLab issue discovery', () => {
           },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
-      )) as unknown as typeof fetch;
+      );
+    }) as unknown as typeof fetch;
 
     const res = await collectRelatedGitLabIssues({
       prTitle: 'Afform - Number field minimum of 0 is dropped',
@@ -182,12 +185,12 @@ describe('related open PRs & GitLab issue discovery', () => {
       linkedIssues: [
         {
           number: 6900,
-          repo: 'dev/core',
+          repo: 'lab.civicrm.org/dev/core',
           source: 'gitlab',
           title: 'Already linked issue',
           body: '',
           state: 'opened',
-          url: 'https://lab.civicrm.org/dev/core/-/issues/6900',
+          url: 'https://lab.civicrm.org/dev/core/-/work_items/6900',
         },
       ],
       repoKind: 'civicrm-core',
@@ -195,6 +198,7 @@ describe('related open PRs & GitLab issue discovery', () => {
     });
 
     expect(res).toHaveLength(1);
+    expect(userAgents[0]).toContain('curl');
     expect(res[0]!.ref).toBe('dev/core#6912');
     expect(res[0]!.labels).toEqual(['Afform', 'Bug']);
   });
@@ -420,7 +424,9 @@ describe('related open PRs & GitLab issue discovery', () => {
       gitExec,
     });
 
-    expect(calls.some((c) => c.includes('fetch'))).toBe(true);
+    expect(calls.find((c) => c.includes('fetch'))).toContain(
+      '+refs/pull/101/head:refs/civireview/related-pr-101',
+    );
     expect(res[0]?.mergeConflict).toBe('conflicts');
     expect(res[0]?.conflictingFiles).toEqual(['ext/financialacls/financialacls.php']);
     expect(res[1]?.mergeConflict).toBe('clean');

@@ -47,11 +47,11 @@ export class OpenCodeCliRunner implements StageRunner {
       '--standalone',
       '-m',
       parsed.modelId,
-      fullPrompt,
     ];
 
     const { stdout, stderr, exitCode } = await runCliProcess(args, {
       cwd: req.cwd,
+      stdin: fullPrompt,
       env: { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(openCodeConfig) },
       timeoutMs: req.timeoutMs,
       label: 'opencode CLI',

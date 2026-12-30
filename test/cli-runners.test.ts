@@ -451,7 +451,12 @@ describe('opencode CLI runner', () => {
   test('denies edit, bash and webfetch and parses the JSON answer', async () => {
     respond('Here you go:\n```json\n{"verdict":"ok"}\n```');
 
-    const res = await new OpenCodeCliRunner().run(request('opencode-cli:local/qwen'));
+    const prompt = 'x'.repeat(250_000);
+    const res = await new OpenCodeCliRunner().run(
+      request('opencode-cli:local/qwen', { userPrompt: prompt }),
+    );
+    expect(read('stdin.txt')).toContain(prompt);
+    expect(read('args.txt')).not.toContain(prompt);
 
     expect(res.output).toEqual({ verdict: 'ok' });
     expect(JSON.parse(read('opencode-config.json'))).toEqual({

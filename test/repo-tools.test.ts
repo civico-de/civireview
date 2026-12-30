@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +49,19 @@ describe('repo tools sandbox', () => {
     const dir = makeRepoDir();
     expect(await exec(dir, 'read_file')({ path: 'a.php' })).toContain('2: echo "hello";');
     expect(await exec(dir, 'read_file')({ path: '.github/ci.yml' })).toContain('name: ci');
+  });
+
+  test('grep_repo searches a single file when rg is missing', async () => {
+    const grep = exec(makeRepoDir(), 'grep_repo');
+    const spawn = spyOn(Bun, 'spawn').mockImplementation(() => {
+      throw new Error('rg missing');
+    });
+    try {
+      expect(await grep({ pattern: 'hello', subpath: 'a.php' })).toContain('a.php:2:');
+      expect(await grep({ pattern: 'absent', subpath: 'a.php' })).toBe('No matches found.');
+    } finally {
+      spawn.mockRestore();
+    }
   });
 
   test('grep_repo reports an invalid pattern instead of returning nothing', async () => {

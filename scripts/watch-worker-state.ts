@@ -66,12 +66,16 @@ export function prepareWorkerState(
     ciActions[head] =
       local?.retryUnconfirmed || (local?.retried && !acknowledged.retried) ? local : acknowledged;
   }
+  const failedAttempts: Record<string, number> = { ...own.failedAttempts };
+  for (const [k, count] of Object.entries(seed.failedAttempts ?? {})) {
+    failedAttempts[k] = Math.max(failedAttempts[k] ?? 0, count);
+  }
   return {
     ...own,
     seenCommentKeys: [...new Set([...seed.seenCommentKeys, ...own.seenCommentKeys])],
     ciQueue: { ...seed.ciQueue, ...own.ciQueue },
     ciActions,
-    failedAttempts: { ...seed.failedAttempts, ...own.failedAttempts },
+    failedAttempts,
     retryKeys: retried ? [key] : undefined,
   };
 }

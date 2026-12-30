@@ -321,28 +321,31 @@ export function estimateStageCostUsd(modelSpec: string, usage: StageUsage): numb
   const pricing = lookupModelPricing(modelSpec);
   if (!pricing) return undefined;
 
-  const cacheRead = usage.cachedInputTokens ?? 0;
-  const cacheWrite = usage.cacheWriteInputTokens ?? 0;
-  const uncachedInput = usage.inputTokens;
-  const output = usage.outputTokens;
-
-  const totalPromptTokens = uncachedInput + cacheRead + cacheWrite;
-  const tierMultiplier =
-    pricing.longPromptThresholdTokens !== undefined &&
-    pricing.longPromptMultiplier !== undefined &&
-    totalPromptTokens > pricing.longPromptThresholdTokens
-      ? pricing.longPromptMultiplier
-      : 1;
-
-  const usd =
-    ((uncachedInput * pricing.inputPerMillion +
-      cacheWrite * pricing.cacheWritePerMillion +
-      cacheRead * pricing.cacheReadPerMillion +
-      output * pricing.outputPerMillion) *
-      tierMultiplier) /
-    1_000_000;
-
-  return roundUsd(usd);
+  const steps =
+    pricing.longPromptThresholdTokens !== undefined && usage.stepUsage?.length
+      ? usage.stepUsage
+      : [
+          {
+            uncached: usage.inputTokens,
+            cacheRead: usage.cachedInputTokens ?? 0,
+            cacheWrite: usage.cacheWriteInputTokens ?? 0,
+            output: usage.outputTokens,
+          },
+        ];
+  let total = 0;
+  for (const { uncached, cacheRead, cacheWrite, output } of steps) {
+    const longPrompt =
+      pricing.longPromptThresholdTokens !== undefined &&
+      uncached + cacheRead + cacheWrite > pricing.longPromptThresholdTokens;
+    const multiplier = longPrompt ? (pricing.longPromptMultiplier ?? 1) : 1;
+    total +=
+      (uncached * pricing.inputPerMillion +
+        cacheWrite * pricing.cacheWritePerMillion +
+        cacheRead * pricing.cacheReadPerMillion +
+        output * pricing.outputPerMillion) *
+      multiplier;
+  }
+  return roundUsd(total / 1_000_000);
 }
 
 export function roundUsd(value: number): number {

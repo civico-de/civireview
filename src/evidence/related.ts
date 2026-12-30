@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import { Octokit } from '@octokit/rest';
-import { parseGitLabIssueRefs } from './github.ts';
+import { GITLAB_USER_AGENT, parseGitLabIssueRefs } from './github.ts';
 import type {
   CandidateRelatedIssue,
   CandidateRelatedPr,
@@ -138,13 +138,17 @@ export function extractPrKeywords(title: string, diffFiles: DiffFile[]): string[
   return Array.from(tokens);
 }
 
+function normalizeIssueRef(repo: string, number: number): string {
+  return `${repo.toLowerCase().replace(/^lab\.civicrm\.org\//, '')}#${number}`;
+}
+
 function extractIssueRefSet(text: string, linkedIssues?: LinkedIssue[]): Set<string> {
   const refs = new Set<string>();
   for (const r of parseGitLabIssueRefs(text)) {
     refs.add(`${r.projectPath.toLowerCase()}#${r.iid}`);
   }
   for (const iss of linkedIssues ?? []) {
-    refs.add(`${iss.repo.toLowerCase()}#${iss.number}`);
+    refs.add(normalizeIssueRef(iss.repo, iss.number));
   }
   return refs;
 }
@@ -233,7 +237,7 @@ export async function checkRelatedPrMergeConflicts(params: {
   if (toCheck.length === 0) return params.candidates;
 
   const refSpecs = toCheck.map(
-    (c) => `pull/${c.number}/head:refs/civireview/related-pr-${c.number}`,
+    (c) => `+refs/pull/${c.number}/head:refs/civireview/related-pr-${c.number}`,
   );
   const fetchRes = await gitExec([
     '-C',
@@ -487,7 +491,7 @@ export async function collectRelatedGitLabIssues(
   const fetchFn = options.fetchFn ?? fetch;
   const alreadyLinkedUrls = new Set(options.linkedIssues.map((i) => i.url.toLowerCase()));
   const alreadyLinkedRefs = new Set(
-    options.linkedIssues.map((i) => `${i.repo.toLowerCase()}#${i.number}`),
+    options.linkedIssues.map((i) => normalizeIssueRef(i.repo, i.number)),
   );
 
   try {
@@ -495,7 +499,10 @@ export async function collectRelatedGitLabIssues(
       `https://lab.civicrm.org/api/v4/groups/dev/issues?state=opened&per_page=8&search=` +
       encodeURIComponent(query);
     const res = await fetchFn(url, {
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': GITLAB_USER_AGENT,
+      },
       signal: AbortSignal.timeout(6_000),
     });
     if (!res.ok) return [];

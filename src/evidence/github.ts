@@ -10,6 +10,8 @@ import type { LinkedIssue, PrComment, PrMetadata } from './types.ts';
 const MARKER_RE = /^<!--[ \t]*civireview:v1[ \t]+([^>\n]+?)[ \t]*-->[ \t\r]*$/gm;
 const LINKED_ISSUE_RE =
   /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:erence)?s?)\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(\d+)|https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/(\d+))/gi;
+// lab.civicrm.org's WAF rejects unrecognized user agents without "curl".
+export const GITLAB_USER_AGENT = 'civireview/0.1 (like curl)';
 const GITLAB_URL_RE =
   /https?:\/\/lab\.civicrm\.org\/([A-Za-z0-9_.-]+(?:\/(?!-\/(?:issues|work_items)\/)[A-Za-z0-9_.-]+){1,4})\/(?:-\/)?(?:issues|work_items)\/(\d+)/gi;
 const GITLAB_SHORTHAND_RE =
@@ -212,8 +214,7 @@ export async function fetchGitLabIssue(
   const baseUrl = `https://lab.civicrm.org/api/v4/projects/${encodedProject}/issues/${ref.iid}`;
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    // lab.civicrm.org's WAF rejects unrecognized user agents without "curl"
-    'User-Agent': 'civireview/0.1 (like curl)',
+    'User-Agent': GITLAB_USER_AGENT,
   };
   const glToken = anonymous
     ? undefined

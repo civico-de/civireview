@@ -36,6 +36,13 @@ test('only the targeted comment and PR history travel between poll and worker', 
       .failedAttempts,
   ).toEqual({ [key]: 2 });
 });
+test('stale worker counts cannot lower coordinator failure counts', () => {
+  const restored = prepareWorkerState(state, item, {
+    seenCommentKeys: [],
+    failedAttempts: { [key]: 3 },
+  });
+  expect(restored.failedAttempts).toEqual({ [key]: 3, 'other/repo#42': 2 });
+});
 test("an operator retry clears the worker's own record of a given-up mention", () => {
   const given = { seenCommentKeys: [key, 'other/repo#7'], failedAttempts: { [key]: 2 } };
   const restored = prepareWorkerState(given, item, { seenCommentKeys: [], retryKeys: [key] });

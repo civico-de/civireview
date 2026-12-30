@@ -2,6 +2,24 @@ import { describe, expect, test } from 'bun:test';
 import { estimateStageCostUsd, formatUsd, lookupModelPricing } from '../src/runners/pricing.ts';
 
 describe('model pricing & cost estimation', () => {
+  test('only individual calls over the threshold use long prompt pricing', () => {
+    const step = { uncached: 100_000, cacheRead: 0, cacheWrite: 0, output: 0 };
+    const usage = {
+      inputTokens: 200_000,
+      outputTokens: 0,
+      totalTokens: 200_000,
+      stepUsage: [step, step],
+    };
+    expect(estimateStageCostUsd('anthropic:claude-haiku-5-5', usage)).toBe(0.02);
+    expect(
+      estimateStageCostUsd('anthropic:claude-haiku-5-5', {
+        ...usage,
+        inputTokens: 220_000,
+        totalTokens: 220_000,
+        stepUsage: [step, { ...step, uncached: 120_000 }],
+      }),
+    ).toBe(0.07);
+  });
   test('computes Anthropic Claude 5.5 (Sonnet 5.5, Opus 5.5, Haiku 5.5 tiered, Fable 5.2) costs accurately', () => {
     const sonnet55 = estimateStageCostUsd('anthropic:claude-sonnet-5-5', {
       inputTokens: 10_000,

@@ -196,7 +196,11 @@ export function createRepoTools(cwd: string): ToolSet {
         }
 
         const files: string[] = [];
-        walkFiles(realRoot, searchRoot, files, 500);
+        if (lstatSync(searchRoot, { throwIfNoEntry: false })?.isFile()) {
+          files.push(relative(realRoot, searchRoot));
+        } else {
+          walkFiles(realRoot, searchRoot, files, 500);
+        }
         const hits: string[] = [];
         const matcher = fixedStrings
           ? (line: string) => line.includes(pattern)

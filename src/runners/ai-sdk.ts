@@ -527,7 +527,14 @@ export class AiSdkRunner implements StageRunner {
       const stepUsage = steps.map((s) => ({
         cacheRead: s.usage.inputTokenDetails?.cacheReadTokens ?? 0,
         cacheWrite: s.usage.inputTokenDetails?.cacheWriteTokens ?? 0,
-        uncached: s.usage.inputTokenDetails?.noCacheTokens ?? 0,
+        uncached:
+          s.usage.inputTokenDetails?.noCacheTokens ??
+          Math.max(
+            0,
+            (s.usage.inputTokens ?? 0) -
+              (s.usage.inputTokenDetails?.cacheReadTokens ?? 0) -
+              (s.usage.inputTokenDetails?.cacheWriteTokens ?? 0),
+          ),
         output: s.usage.outputTokens ?? 0,
       }));
       const baseUsage: StageUsage = {
