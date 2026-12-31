@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 type Comment = {
   id: number;
@@ -11,6 +11,9 @@ type Comment = {
   user: { login: string };
 };
 
+// A version manager's python3 shim can cost a second per call; the script starts several.
+const python = Bun.spawnSync(['python3', '-c', 'import sys; print(sys.executable)']);
+const PATH = `${dirname(python.stdout.toString().trim())}:${process.env.PATH}`;
 const SCRIPT = join(import.meta.dir, '..', 'scripts', 'external-cron-trigger.sh');
 // A minute that is no 5-minute recheck slot.
 const T0 = 1_800_000_060;
@@ -92,7 +95,7 @@ afterEach(async () => {
 async function poll(now: number, recheckMinutes = 90): Promise<string> {
   const proc = Bun.spawn(['bash', SCRIPT], {
     env: {
-      PATH: process.env.PATH,
+      PATH,
       HOME: home,
       XDG_CACHE_HOME: join(home, 'cache'),
       CIVIREVIEW_ENV_FILE: join(home, 'none.env'),
