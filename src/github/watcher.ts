@@ -705,6 +705,9 @@ export async function runWatcherOnce(options: WatcherOptions): Promise<WatcherPa
           `Collected evidence for ${mention.repoFullName}#${mention.prNumber}: ${bundle.diffFiles.length} file(s), A/B=${bundle.abReport.executed ? `executed (${bundle.abReport.checks.length} check(s))` : 'skipped'}`,
         );
         try {
+          if (bundle.abReport.dockerUnavailable) {
+            throw new AbHarnessError(['Docker daemon unavailable']);
+          }
           if (ci) {
             const current = await readCi(octokit, mention);
             if (

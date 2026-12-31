@@ -124,9 +124,11 @@ are cut off at `browser.maxAutoPages`, separately for logged-in and anonymous pr
 5. for an extension whose UI files changed (templates, Angular, JS, CSS): the routes
    that extension defines in `xml/Menu/*.xml` and `ang/*.aff.json` or `ang/*.aff.php`.
 
-If frontend files changed and none of this yields a route, the dashboard is loaded as a
-smoke test. A clean smoke test is reported as `NOT_VERIFIED`, because it shows that
-CiviCRM still boots and nothing about the changed screen. In the example the admin
+If frontend files changed and none of this yields a route, civireview loads the pages
+that include the changed Angular modules (`basePages` in `*.ang.php`, or those of the
+nearest module that requires them), otherwise the dashboard, as a smoke test. A clean
+smoke test is reported as `NOT_VERIFIED`: the page and its scripts load, which says
+nothing about the changed screen. In the example the admin
 screen `civicrm/admin/oauth` comes from step 5; the extension is enabled on both sides
 before the probe so the route exists.
 
@@ -138,8 +140,8 @@ interactive browser ([configuration.md](configuration.md)).
 
 Every check distinguishes three outcomes: it ran and passed, it ran and found
 something, or it did not run. "Did not run" covers a missing Docker daemon, a timeout,
-a tool that refused its input, a disabled check. It never produces a finding and never
-counts as passed; it produces a line under *Not verified*.
+a tool that refused its input, a disabled check, a change no existing test matches. It
+never produces a finding and never counts as passed; it produces a line under *Not verified*.
 
 ## 3. Review
 

@@ -44,7 +44,7 @@ import {
   collectBaseDriftSinceImage,
   resolveAvailableCivikitchenImage,
 } from './ab/image-drift.ts';
-import { defaultExec } from './ab/exec.ts';
+import { defaultExec, dockerAvailable } from './ab/exec.ts';
 import {
   collectDemoRecordings,
   removeCmsStack,
@@ -63,6 +63,12 @@ import {
   deriveRegressionTargets,
   devOnlyExtensionRoots,
   isE2eMinkTestPath,
+  isMountableCorePath,
+  MAX_PROOF_TEST_FILES,
+  mostChangedFirst,
+  noteSkippedProofTargets,
+  proofTimeoutMs,
+  AB_TIMEOUT_MS,
   stripFilterArgs,
 } from './ab/test-targets.ts';
 
@@ -149,6 +155,7 @@ export interface RunCiviKitchenAbOptions {
   outputDir?: string;
   mediaDir?: string;
   execFn?: ExecFn;
+  dockerRetryDelaysMs?: number[];
   worktreeBaseDir?: string;
 }
 
@@ -178,27 +185,6 @@ export interface CiviKitchenAbOutcome {
  * and cleaning them up in a guaranteed `finally` block (or via `cleanup()` when kept alive).
  */
 async function noopCleanup(): Promise<void> {}
-
-const MAX_PROOF_TEST_FILES = 10;
-const AB_TIMEOUT_MS = 600_000;
-/** Each test file runs under a 120 s limit of its own; the stacks' boot comes on top. */
-export const proofTimeoutMs = (targets: number): number =>
-  Math.max(AB_TIMEOUT_MS, 180_000 + targets * 120_000);
-
-/** Orders files by changed lines, so the proof-of-fix file limit drops the least changed. */
-export const mostChangedFirst = <T extends { additions: number; deletions: number }>(
-  files: T[],
-): T[] => files.toSorted((a, b) => b.additions + b.deletions - (a.additions + a.deletions));
-
-/** Names the changed test files that proof of fix leaves out. */
-export function noteSkippedProofTargets(testFiles: string[], notVerified: string[]): void {
-  const skipped = testFiles.slice(MAX_PROOF_TEST_FILES);
-  if (skipped.length > 0) {
-    notVerified.push(
-      `Proof of fix ran the ${MAX_PROOF_TEST_FILES} most changed test files; not run: ${skipped.join(', ')}`,
-    );
-  }
-}
 
 export async function runCiviKitchenAb(
   options: RunCiviKitchenAbOptions,
@@ -250,10 +236,11 @@ export async function runCiviKitchenAb(
     return notRun();
   }
 
-  const dockerInfo = await execFn(['docker', 'info'], { timeoutMs: 10_000 });
-  if (dockerInfo.exitCode !== 0) {
+  if (!(await dockerAvailable(execFn, options.dockerRetryDelaysMs))) {
     notVerified.push('Docker daemon unavailable; live CiviKitchen A/B execution skipped.');
-    return notRun();
+    const outcome = notRun();
+    outcome.abReport.dockerUnavailable = repoInfo.kind !== 'generic';
+    return outcome;
   }
 
   const ck = await resolveCkCommand(abConfig, execFn);
@@ -294,6 +281,7 @@ export async function runCiviKitchenAb(
   mkdirSync(outRoot, { recursive: true });
 
   const checks: AbCheckResult[] = [];
+  const noTestTargets: NonNullable<AbRunReport['noTestTargets']> = {};
   let standaloneReplay: AbCheckResult['replay'];
   const staticFindings: StaticDeltaFinding[] = [];
   const toolsRun: string[] = [];
@@ -692,7 +680,7 @@ export async function runCiviKitchenAb(
                   proofMounts,
                   buildMultiTargetTestCommand('ckcoretest', targets.map(toTarget)),
                   browser ? ['--browser'] : [],
-                  proofTimeoutMs(targets.length),
+                  proofTimeoutMs(targets.length, browser),
                 );
           let proof: Awaited<ReturnType<typeof runAbInvocation>> | undefined;
           if (browserOff && browserTests.length > 0) {
@@ -715,9 +703,19 @@ export async function runCiviKitchenAb(
           if (proof) checks.push(proof.check);
         } else if (skippedE2eTests.length === 0) {
           notVerified.push('No added/modified PHPUnit tests in PR; Proof-of-Fix A/B test skipped.');
+          noTestTargets.proof = touchedTestFiles.length === 0;
         }
 
         const regressionTargets = deriveRegressionTargets(diffFiles, worktreeA);
+        if (
+          regressionTargets.length === 0 &&
+          diffFiles.some((f) => !f.flags.isTest && isMountableCorePath(f.path))
+        ) {
+          noTestTargets.base = true;
+          notVerified.push(
+            'No unmodified existing test matches the changed files; Base-Test Regression skipped.',
+          );
+        }
         if (
           regressionTargets.length > 0 &&
           (useFileMounts || existsSync(join(worktreeA, 'tests')))
@@ -820,6 +818,7 @@ export async function runCiviKitchenAb(
           checks.push(check);
         } else if (skippedE2eTests.length === 0) {
           notVerified.push('No added/modified PHPUnit tests in PR; Proof-of-Fix A/B test skipped.');
+          noTestTargets.proof = touchedTestFiles.length === 0;
         }
 
         if (existsSync(join(worktreeA, 'tests/phpunit'))) {
@@ -963,6 +962,7 @@ export async function runCiviKitchenAb(
   return {
     abReport: {
       executed: checks.length > 0 || browserDiff !== undefined,
+      noTestTargets,
       ckCommand: ck.label,
       standaloneReplay,
       imageA,

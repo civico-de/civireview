@@ -350,7 +350,11 @@ export function buildVerificationMatrix(bundle: EvidenceBundle): {
     matrix.push(
       notRun(
         proofCheckLabel,
-        isCore ? 'A/B test run did not execute.' : 'CiviKitchen A/B did not run.',
+        bundle.abReport.noTestTargets?.proof
+          ? 'The PR adds or changes no PHPUnit test.'
+          : isCore
+            ? 'A/B test run did not execute.'
+            : 'CiviKitchen A/B did not run.',
       ),
     );
   }
@@ -369,7 +373,14 @@ export function buildVerificationMatrix(bundle: EvidenceBundle): {
       detail: 'No matching base regression test target.',
     });
   } else if (!bundle.abReport.executed) {
-    matrix.push(notRun('Base-Test Regression', 'Base-test regression A/B did not run.'));
+    matrix.push(
+      notRun(
+        'Base-Test Regression',
+        bundle.abReport.noTestTargets?.base
+          ? 'No unmodified existing test matches the changed files.'
+          : 'Base-test regression A/B did not run.',
+      ),
+    );
   }
   const versionCheck = bundle.abReport.checks.find((c) => c.name === 'floor-vs-beta-matrix');
   const versionRow = versionCheck && regressionRow('Version Matrix', versionCheck, false);
@@ -478,8 +489,7 @@ export function buildVerificationMatrix(bundle: EvidenceBundle): {
         matrix.push({
           check: 'Browser A/B (Standalone)',
           status: 'NOT_VERIFIED',
-          detail:
-            'Only the dashboard or a route named on an unchanged line was probed as a smoke test (0 regressions); no route of the change was found. Name one with `--page <route>`.',
+          detail: `Smoke test only (0 regressions): ${[...bd.probedRoutes, ...bd.probedAnonymousRoutes].join(', ')} loaded, but no route is known to show the change. Name one with \`--page <route>\`.`,
         });
       } else {
         matrix.push({

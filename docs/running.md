@@ -199,6 +199,7 @@ assessment the bot already posted is not repeated: that takes `@civireview retri
 When the proof of fix or the base-test regression gets no test result from either side
 (no JUnit report and a non-zero exit on both, or a report without a single test case),
 the harness broke, not the PR: side A runs the unchanged base.
+The same holds in the watcher when no Docker daemon answers after three tries.
 The review then stops before any model runs, nothing is posted, and the mention counts
 as a failed attempt, so the watch run turns red. When the third attempt gives up, the
 bot leaves one short comment on the PR saying that no review follows and why. A PR

@@ -30,7 +30,12 @@ afterEach(() => {
   }
 });
 
-function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivateRepo?: boolean) {
+function makeFailingSetup(
+  commentIds: number[],
+  pipelineError?: Error,
+  isPrivateRepo?: boolean,
+  abReport: { dockerUnavailable?: boolean } = {},
+) {
   const dir = makeTempDir();
   const config = loadConfig(dir);
   const notices: Array<{ issue_number: number; body: string }> = [];
@@ -91,7 +96,7 @@ function makeFailingSetup(commentIds: number[], pipelineError?: Error, isPrivate
         comments: [],
         pr: { headSha: 'abc1234', lastReviewedHeadSha: undefined, isPrivateRepo },
         diffFiles: [],
-        abReport: { executed: false, checks: [] },
+        abReport: { executed: false, checks: [], ...abReport },
       },
       filteredPatch: '',
       urls: undefined,
@@ -230,6 +235,16 @@ describe('watcher failure handling and state file', () => {
     expect(notices).toHaveLength(1);
     expect(published).toEqual([]);
     expect(HARNESS_NOTICE).not.toContain('@');
+  });
+
+  test('without a Docker daemon no model runs and the review is withheld', async () => {
+    const { pass, notices, published, pipelineRuns } = makeFailingSetup([102], undefined, false, {
+      dockerUnavailable: true,
+    });
+    for (let i = 0; i < 3; i++) await pass();
+    expect(notices).toEqual([{ issue_number: 7, body: HARNESS_NOTICE }]);
+    expect(published).toEqual([]);
+    expect(pipelineRuns).toEqual([]);
   });
 
   test('any other failure posts one general notice without the error when given up', async () => {

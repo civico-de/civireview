@@ -28,7 +28,7 @@ jobs:
       group: civireview-pr-${{ fromJSON(inputs.item).repoFullName }}-${{ fromJSON(inputs.item).prNumber }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       ITEM: ${{ inputs.item }}
       DRY_RUN: ${{ fromJSON(inputs.settings).dryRun }}

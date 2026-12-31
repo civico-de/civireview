@@ -8,6 +8,7 @@ import {
   type ChecksConfig,
   type ReviewSettings,
 } from '../../config/schema.ts';
+import { discoverAngularPages } from '../angular-pages.ts';
 import { discoverStandaloneRoutes, readExtensionRouteSources } from '../browser-routes.ts';
 import { parseXmlAttr } from '../repo-detect.ts';
 import {
@@ -441,6 +442,7 @@ export async function runStandaloneBrowserAb(
           targets.map((t) => ({ hostDir: t.hostB, repoPrefix: t.repoPrefix })),
           ctx.diffFiles,
         ),
+        angularPages: discoverAngularPages(ctx.diffFiles, ctx.worktreeB),
         config: { browser: ctx.browserConfig },
       })
     : {

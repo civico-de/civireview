@@ -63,6 +63,27 @@ function listUnmodifiedPhpUnitTests(
   return headless.length > 0 ? headless.slice(0, limit) : fallback.slice(0, limit);
 }
 
+export const MAX_PROOF_TEST_FILES = 10;
+export const AB_TIMEOUT_MS = 600_000;
+/** 120 s per test file plus the stacks' boot; browser tests wait out every failure on the base and get the longest run. */
+export const proofTimeoutMs = (targets: number, browser = false): number =>
+  browser ? 1_500_000 : Math.max(AB_TIMEOUT_MS, 180_000 + targets * 120_000);
+
+/** Orders files by changed lines, so the proof-of-fix file limit drops the least changed. */
+export const mostChangedFirst = <T extends { additions: number; deletions: number }>(
+  files: T[],
+): T[] => files.toSorted((a, b) => b.additions + b.deletions - (a.additions + a.deletions));
+
+/** Names the changed test files that proof of fix leaves out. */
+export function noteSkippedProofTargets(testFiles: string[], notVerified: string[]): void {
+  const skipped = testFiles.slice(MAX_PROOF_TEST_FILES);
+  if (skipped.length > 0) {
+    notVerified.push(
+      `Proof of fix ran the ${MAX_PROOF_TEST_FILES} most changed test files; not run: ${skipped.join(', ')}`,
+    );
+  }
+}
+
 export function deriveRegressionTargets(diffFiles: DiffFile[], worktreeRoot?: string): string[] {
   const targets = new Set<string>();
   const exists = (rel: string): boolean =>
@@ -145,9 +166,19 @@ export function deriveRegressionTargets(diffFiles: DiffFile[], worktreeRoot?: st
       }
     }
 
-    const api4Match = p.match(/^Civi\/Api4\/([^/.]+)/);
+    // api/v3/Order.php -> OrderTest.php, utils.php -> UtilsTest.php, Contribution/Transact.php -> ContributionTest.php
+    const api3Match = p.match(/^api\/v3\/([^/.]+)(?:\/[^/]+)*\.php$/);
+    if (api3Match?.[1]) {
+      const entity = api3Match[1].charAt(0).toUpperCase() + api3Match[1].slice(1);
+      if (addCandidate(`tests/phpunit/api/v3/${entity}Test.php`)) {
+        continue;
+      }
+    }
+
+    // Civi/Api4/Address.php and Civi/Api4/Action/Address/Get.php -> Entity/AddressTest.php
+    const api4Match = p.match(/^Civi\/Api4\/(?:Action\/)?([^/.]+)/);
     if (api4Match?.[1]) {
-      const api4Test = `tests/phpunit/api/v4/${api4Match[1]}Test.php`;
+      const api4Test = `tests/phpunit/api/v4/Entity/${api4Match[1]}Test.php`;
       if (addCandidate(api4Test)) {
         continue;
       }

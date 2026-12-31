@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A missing test target is named as such**: when no unmodified existing test matches a core change, *Not verified* says so, and the matrix rows no longer read as if the A/B run had broken.
+- **No review without Docker**: `docker info` is tried three times. If the daemon still does not answer, the watcher withholds the review of a core or extension PR and retries the mention, like any broken A/B harness.
+- **Browser tests get up to 25 minutes in the proof of fix**: on the base each of them waits out its own timeout, so a file with many tests ran into the 10-minute limit. The PR worker's limit is 60 minutes.
+- **A changed Angular module is loaded in the smoke test**: when a change names no route, the browser opens the pages that include the module, such as `civicrm/admin/search`, before it falls back to the dashboard. The row names the loaded pages and stays *Not verified*.
+
+### Fixed
+
+- **Base-test regression covers API files**: a change under `api/v3/` runs the entity's test in `tests/phpunit/api/v3/`, and an APIv4 entity or its actions run the test in `tests/phpunit/api/v4/Entity/`. Both found no test before, so the check was skipped.
+- The browser no longer probes routes from a diff that hold a code placeholder in their query, or AJAX endpoints.
+
 ## [0.9.1] - 2026-12-30
 
 ### Added

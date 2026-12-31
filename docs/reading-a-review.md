@@ -139,8 +139,9 @@ One row per deterministic check from the evidence layer.
 A row is absent when the check does not apply to the profile.
 
 **Browser A/B and the dashboard.** If no route of the changed screen could be found,
-only the dashboard is loaded, or a route the diff names on an unchanged line. A clean result is then `NOT_VERIFIED` with a hint to name
-a route (`@civireview --page civicrm/…`). A regression on the dashboard still fails.
+only a page that includes the changed Angular module is loaded, a route the diff names
+on an unchanged line, or the dashboard. A clean result is then `NOT_VERIFIED` with a
+hint to name a route (`@civireview --page civicrm/…`). A regression there still fails.
 A `PASS` always lists the routes it covers under *Standalone browser A/B* in
 *Verification*; this check loads pages and does not operate forms. Forms and dialogs are
 clicked through by the review stages where they judge it necessary, and a finding proven

@@ -1,20 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AbConfigSchema, ChecksConfigSchema } from '../src/config/schema.ts';
 import { formatAbDiagnosticTail } from '../src/evidence/ab/parsers.ts';
 import {
   buildCoreMountPlan,
   buildMultiTargetTestCommand,
   deriveRegressionTargets,
-} from '../src/evidence/ab/test-targets.ts';
-import {
   mostChangedFirst,
   proofTimeoutMs,
-  runCiviKitchenAb,
-  type ExecFn,
-} from '../src/evidence/civikitchen-ab.ts';
+} from '../src/evidence/ab/test-targets.ts';
+import { runCiviKitchenAb, type ExecFn } from '../src/evidence/civikitchen-ab.ts';
 import {
   collectBaseDriftSinceImage,
   resolveAvailableCivikitchenImage,
@@ -144,6 +141,87 @@ async function runDriftReview(vendorSync: boolean) {
   rmSync(repoDir, { recursive: true, force: true });
   return { outcome, abRun: ckCalls.find((a) => a[1] === 'ab'), imageSha };
 }
+
+/** A one-line change of `path`, reviewed against a base holding `baseTests`. */
+async function runSingleFileReview(path: string, baseTests: string[]) {
+  const repoDir = mkdtempSync(join(tmpdir(), 'civireview-target-'));
+  const abRuns: string[][] = [];
+  const execFn: ExecFn = async (args) => {
+    if (args[0] === 'git' && args[3] === 'worktree' && args[4] === 'add') {
+      for (const file of [path, 'tests/phpunit/README.md', ...baseTests]) {
+        mkdirSync(dirname(join(args[6]!, file)), { recursive: true });
+        writeFileSync(join(args[6]!, file), '<?php\n');
+      }
+    }
+    if (args[0] === 'ck' && args[1] === 'ab') abRuns.push(args);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
+  const { abReport } = await runCiviKitchenAb({
+    repoRoot: repoDir,
+    repoInfo: { kind: 'civicrm-core', root: repoDir, recommendedImage: 'standalone-master' },
+    baseSha: 'aaaaaaa',
+    headSha: 'bbbbbbb',
+    diffFiles: changeOf(path),
+    abConfig: AbConfigSchema.parse({ enabled: true, ckCommand: 'ck' }),
+    checksConfig: ChecksConfigSchema.parse({ liveProve: false, browser: false }),
+    execFn,
+    worktreeBaseDir: join(repoDir, '.worktrees'),
+  });
+  rmSync(repoDir, { recursive: true, force: true });
+  return { abReport, abRuns };
+}
+
+function changeOf(path: string) {
+  return parseUnifiedDiff(
+    `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n <?php\n+// fix\n`,
+  );
+}
+
+describe('API files map to their entity test', () => {
+  const NO_TARGET =
+    'No unmodified existing test matches the changed files; Base-Test Regression skipped.';
+
+  test.each([
+    ['api/v3/Order.php', 'tests/phpunit/api/v3/OrderTest.php'],
+    ['api/v3/utils.php', 'tests/phpunit/api/v3/UtilsTest.php'],
+    ['api/v3/Contribution/Transact.php', 'tests/phpunit/api/v3/ContributionTest.php'],
+    ['Civi/Api4/Address.php', 'tests/phpunit/api/v4/Entity/AddressTest.php'],
+    ['Civi/Api4/Action/Address/Get.php', 'tests/phpunit/api/v4/Entity/AddressTest.php'],
+  ])('%s -> %s', (source, expected) => {
+    const wtA = makeTempDir();
+    mkdirSync(dirname(join(wtA, expected)), { recursive: true });
+    writeFileSync(join(wtA, expected), '<?php\n');
+    expect(deriveRegressionTargets(changeOf(source), wtA)).toEqual([expected]);
+  });
+
+  test('an API file without a test has no target', () => {
+    expect(deriveRegressionTargets(changeOf('api/v3/Acl.php'), makeTempDir())).toEqual([]);
+  });
+
+  test('an APIv3 change without PR tests runs the existing entity test', async () => {
+    const { abReport, abRuns } = await runSingleFileReview('api/v3/Order.php', [
+      'tests/phpunit/api/v3/OrderTest.php',
+    ]);
+    expect(abRuns.some((a) => a.join(' ').includes('tests/phpunit/api/v3/OrderTest.php'))).toBe(
+      true,
+    );
+    expect(abReport.checks.map((c) => c.name)).toEqual(['base-test-regression']);
+    expect(abReport.notVerified).not.toContain(NO_TARGET);
+    expect(abReport.noTestTargets).toEqual({ proof: true });
+  });
+
+  test('a change no test matches is reported as such', async () => {
+    const { abReport } = await runSingleFileReview('api/v3/Acl.php', []);
+    expect(abReport.checks).toEqual([]);
+    expect(abReport.notVerified).toContain(NO_TARGET);
+    expect(abReport.noTestTargets).toEqual({ proof: true, base: true });
+  });
+
+  test('a documentation change is not reported as missing a test', async () => {
+    const { abReport } = await runSingleFileReview('docs/guide.md', []);
+    expect(abReport.notVerified).not.toContain(NO_TARGET);
+  });
+});
 
 describe('deriveRegressionTargets excludes PR-modified test files', () => {
   test('excludes PR-modified core extension test and runs unmodified sibling test instead', () => {
@@ -844,5 +922,6 @@ describe('proof-of-fix file selection', () => {
     expect(mostChangedFirst(files).map((f) => f.path)).toEqual(['b', 'a', 'c']);
     expect(proofTimeoutMs(1)).toBe(600_000);
     expect(proofTimeoutMs(10)).toBe(1_380_000);
+    expect(proofTimeoutMs(1, true)).toBe(1_500_000);
   });
 });

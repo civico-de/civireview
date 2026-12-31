@@ -21,6 +21,22 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
+/** Asks for the Docker daemon, again after each delay: on a fresh runner it can answer late. */
+export async function dockerAvailable(
+  execFn: typeof defaultExec,
+  delaysMs = [5_000, 15_000],
+): Promise<boolean> {
+  for (const delay of [0, ...delaysMs]) {
+    if (delay > 0) await Bun.sleep(delay);
+    const info = await execFn(['docker', 'info'], { timeoutMs: 10_000 });
+    if (info.exitCode === 0) return true;
+    console.error(
+      `[civireview:ab] docker info failed (exit ${info.exitCode}${info.timedOut ? ', timed out' : ''}): ${info.stderr.trim().slice(0, 300)}`,
+    );
+  }
+  return false;
+}
+
 /** Runs a command and collects its output; a command over `timeoutMs` is killed and reported as timed out. */
 export async function defaultExec(
   args: string[],

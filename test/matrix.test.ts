@@ -276,6 +276,23 @@ describe('buildVerificationMatrix: A/B rows', () => {
     });
     expect(rowOf(notRun, 'Base-Test Regression')?.status).toBe('NOT_VERIFIED');
 
+    const noTests = makeBundle({
+      abReport: {
+        ...base.abReport,
+        executed: false,
+        checks: [],
+        noTestTargets: { proof: true, base: true },
+      },
+    });
+    expect(rowOf(noTests, 'A/B Proof-of-Fix')).toMatchObject({
+      status: 'NOT_VERIFIED',
+      detail: 'The PR adds or changes no PHPUnit test.',
+    });
+    expect(rowOf(noTests, 'Base-Test Regression')).toMatchObject({
+      status: 'NOT_VERIFIED',
+      detail: 'No unmodified existing test matches the changed files.',
+    });
+
     const noTarget = makeBundle({
       abReport: { ...base.abReport, executed: true, checks: [] },
       repoInfo: { ...base.repoInfo, kind: 'civicrm-extension' },

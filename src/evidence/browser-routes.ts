@@ -9,6 +9,8 @@ export interface DiscoverStandaloneRoutesInput {
   prBody?: string;
   // Route-defining files of each touched extension, read at head.
   extensionRouteSources?: ExtensionRouteSource[];
+  // Pages that load a changed Angular module; probed when the change names no route.
+  angularPages?: string[];
   config: { browser: BrowserConfig };
 }
 
@@ -49,7 +51,7 @@ export interface DiscoveredStandaloneRoutes {
   pages: string[];
   anonymousPages: string[];
   reason: string;
-  // True when nothing but the dashboard fallback is probed.
+  // True when only the dashboard or a page that loads a changed Angular module is probed.
   usedFallback: boolean;
   // True when every probed route is only named on unchanged lines of the diff.
   contextOnly: boolean;
@@ -85,6 +87,11 @@ export function normalizeStandaloneRoute(raw: string): string | null {
   return `civicrm/${rest}`;
 }
 
+/** A discovered route a browser can open: no code placeholder in its query and no AJAX endpoint. */
+function isProbeablePage(route: string): boolean {
+  return !/[${}<>[\]]/.test(route) && !/^civicrm\/ajax\//i.test(route);
+}
+
 function getActiveDiffLines(rawPatch: string): string {
   const active: string[] = [];
   for (const line of rawPatch.split(/\r?\n/)) {
@@ -114,7 +121,8 @@ function getAddedDiffLines(rawPatch: string): string {
 /**
  * Discovers Standalone browser routes to probe from explicit config/CLI flags,
  * live `surface-diff.json`, static Menu XML / Afform JSON / diff / PR body,
- * metadata paired with changed Afform templates, falling back to `civicrm/dashboard?reset=1` when UI assets changed.
+ * metadata paired with changed Afform templates. When UI assets changed without a route, falls back to
+ * the pages that load the changed Angular modules, then to `civicrm/dashboard?reset=1`.
  */
 export function discoverStandaloneRoutes(
   input: DiscoverStandaloneRoutesInput,
@@ -150,7 +158,7 @@ export function discoverStandaloneRoutes(
   const addAutoPage = (raw: unknown) => {
     if (typeof raw !== 'string') return;
     const norm = normalizeStandaloneRoute(raw);
-    if (norm && !explicitPageSet.has(norm) && !autoPageSet.has(norm)) {
+    if (norm && isProbeablePage(norm) && !explicitPageSet.has(norm) && !autoPageSet.has(norm)) {
       autoPageSet.add(norm);
       autoPages.push(norm);
     }
@@ -285,6 +293,9 @@ export function discoverStandaloneRoutes(
   const cappedAutoAnon = autoAnonPages.slice(0, maxAuto);
 
   let usedFallback = false;
+  const fallbackPages = input.angularPages?.length
+    ? input.angularPages.slice(0, maxAuto)
+    : ['civicrm/dashboard?reset=1'];
   if (
     explicitPages.length === 0 &&
     explicitAnonPages.length === 0 &&
@@ -295,7 +306,7 @@ export function discoverStandaloneRoutes(
       (f) => f.flags.isFrontendAsset || f.flags.isSmartyTemplate || f.flags.isAfform,
     );
     if (uiTouched) {
-      cappedAutoPages.push('civicrm/dashboard?reset=1');
+      cappedAutoPages.push(...fallbackPages);
       usedFallback = true;
     }
   }
@@ -314,7 +325,7 @@ export function discoverStandaloneRoutes(
   if (mentionCount > 0) reasonParts.push(`diff/PR mentions (${mentionCount})`);
   if (extensionRouteCount > 0) reasonParts.push(`extension routes (${extensionRouteCount})`);
   if (usedFallback) {
-    reasonParts.push('UI asset fallback (civicrm/dashboard?reset=1)');
+    reasonParts.push(`UI asset fallback (${fallbackPages.join(', ')})`);
   }
 
   const reason =

@@ -237,6 +237,12 @@ export const AbRunReportSchema = z.object({
   notVerified: z.array(z.string()),
   /** Set when the configuration switched the A/B tests (proof of fix, base tests) off. */
   testsOff: z.boolean().optional(),
+  /** Set when A/B applies to the repository but no Docker daemon answered. */
+  dockerUnavailable: z.boolean().optional(),
+  /** Test checks skipped because no test applies, as opposed to a run that broke. */
+  noTestTargets: z
+    .object({ proof: z.boolean().optional(), base: z.boolean().optional() })
+    .optional(),
   /** Set when A/B ran on GitHub's merge of the PR: A is its first parent, B the merge. */
   testedMerge: z.object({ base: z.string(), merge: z.string() }).optional(),
 });

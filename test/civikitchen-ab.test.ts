@@ -10,11 +10,11 @@ import {
 } from '../src/config/schema.ts';
 import {
   buildMultiTargetTestCommand,
-  noteSkippedProofTargets,
   parseCkAbJsonReport,
   runCiviKitchenAb,
   type ExecFn,
 } from '../src/evidence/civikitchen-ab.ts';
+import { noteSkippedProofTargets } from '../src/evidence/ab/test-targets.ts';
 import { UPGRADE_PARITY_SCRIPT } from '../src/evidence/ab/static-browser.ts';
 import { parseUnifiedDiff } from '../src/evidence/diff-filter.ts';
 import type { EvidenceBundle, RepoInfo } from '../src/evidence/types.ts';
